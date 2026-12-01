@@ -126,7 +126,10 @@ type DeliveryResult struct {
 }
 
 type ActivityMetric struct {
-	Count  int64
+	// Count son las sesiones del período.
+	Count int64
+	// Users son los usuarios distintos; nil si la fuente no los identifica.
+	Users  *int64
 	Kind   string
 	Source string
 }
@@ -135,6 +138,7 @@ type DailyReportApplication struct {
 	Application     string           `json:"application"`
 	DisplayName     string           `json:"display_name"`
 	ActivityCount   *int64           `json:"activity_count,omitempty"`
+	ActivityUsers   *int64           `json:"activity_users,omitempty"`
 	ActivityKind    string           `json:"activity_kind"`
 	ActivitySource  string           `json:"activity_source"`
 	ActivityStatus  string           `json:"activity_status"`
@@ -151,6 +155,7 @@ type DailyReport struct {
 	Timezone     string                   `json:"timezone"`
 	PeriodStart  time.Time                `json:"period_start"`
 	PeriodEnd    time.Time                `json:"period_end"`
+	DeliverUntil time.Time                `json:"-"`
 	Status       string                   `json:"status"`
 	Attempts     int                      `json:"attempts"`
 	LastError    string                   `json:"last_error,omitempty"`

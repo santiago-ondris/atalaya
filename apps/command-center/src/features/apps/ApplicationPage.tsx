@@ -406,7 +406,6 @@ function ReportSummary({
   date: string
   report: DailyReportApplication
 }) {
-  const activityLabel = report.activity_kind === 'page_views' ? 'Vistas' : 'Sesiones'
   return (
     <div className="daily-summary">
       <Metric
@@ -416,7 +415,17 @@ function ReportSummary({
         )}
       />
       <Metric
-        label={activityLabel}
+        label="Usuarios"
+        value={
+          report.activity_status === 'available' && report.activity_users != null
+            ? String(report.activity_users)
+            : report.activity_status === 'available'
+              ? 'Sin identificar'
+              : 'Sin datos'
+        }
+      />
+      <Metric
+        label="Sesiones"
         value={
           report.activity_status === 'available' && report.activity_count != null
             ? String(report.activity_count)
@@ -443,9 +452,11 @@ function ReportSummary({
 function TrendChart({ entries }: { entries: ReportEntry[] }) {
   const data = entries.map((entry) => ({
     date: entry.date,
+    // Usuarios distintos: los reportes anteriores al cambio no los tienen y
+    // quedan como hueco en la línea en lugar de mezclar sesiones.
     activity:
       entry.application.activity_status === 'available'
-        ? entry.application.activity_count
+        ? entry.application.activity_users
         : undefined,
     errors: entry.application.error_count,
   }))
@@ -454,7 +465,7 @@ function TrendChart({ entries }: { entries: ReportEntry[] }) {
       <div
         className="trend-chart"
         role="img"
-        aria-label="Tendencia diaria de actividad y errores"
+        aria-label="Tendencia diaria de usuarios y errores"
       >
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart
@@ -482,7 +493,7 @@ function TrendChart({ entries }: { entries: ReportEntry[] }) {
             <Line
               yAxisId="activity"
               dataKey="activity"
-              name="Actividad"
+              name="Usuarios"
               stroke="#4750A8"
               strokeWidth={3}
               connectNulls={false}
@@ -496,7 +507,7 @@ function TrendChart({ entries }: { entries: ReportEntry[] }) {
           <thead>
             <tr>
               <th>Fecha</th>
-              <th>Actividad</th>
+              <th>Usuarios</th>
               <th>Errores</th>
             </tr>
           </thead>

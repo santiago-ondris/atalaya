@@ -113,3 +113,28 @@ func (function roundTripFunc) RoundTrip(request *http.Request) (*http.Response, 
 func response(request *http.Request, status int, body string) *http.Response {
 	return &http.Response{StatusCode: status, Status: http.StatusText(status), Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: request}
 }
+
+func TestFetchActivityReturnsSessionsAndUsers(t *testing.T) {
+	var query string
+	httpClient := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(request.URL.Path, "/oauth2/v2.0/token") {
+			return response(request, 200, `{"access_token":"access","expires_in":3600}`), nil
+		}
+		var payload map[string]string
+		_ = json.NewDecoder(request.Body).Decode(&payload)
+		query = payload["query"]
+		return response(request, 200, `{"tables":[{"columns":[{"name":"Sessions"},{"name":"Users"}],"rows":[[14,7]]}]}`), nil
+	})}
+	client := NewClient("https://login.example", "https://logs.example", "tenant", "client", "secret",
+		"workspace-id", "/subscriptions/s/resourceGroups/rg/providers/microsoft.insights/components/c", "production", time.Now(), time.Minute, httpClient)
+	metric, err := client.FetchActivity(context.Background(), time.Now().Add(-24*time.Hour), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metric.Count != 14 || metric.Users == nil || *metric.Users != 7 {
+		t.Fatalf("unexpected metric: count=%d users=%v", metric.Count, metric.Users)
+	}
+	if !strings.Contains(query, "Users=dcountif(UserId") {
+		t.Fatalf("query should count distinct users: %s", query)
+	}
+}

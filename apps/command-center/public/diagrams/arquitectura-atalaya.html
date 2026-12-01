@@ -509,7 +509,7 @@
 
   // --- PostgreSQL: operación ---
   N('db_reports','db', L('Reportes diarios','daily_reports','daily_report_applications · _delivery_attempts'),
-    'daily_reports usa report_date como clave idempotente del día calendario argentino. La foto por aplicación distingue una actividad "unavailable" (activity_count en NULL) de un día con cero sesiones. Los fallos transitorios se reprograman 30 minutos.');
+    'daily_reports usa report_date como clave idempotente; el período son las 24 h de 20:00 a 20:00 ARG y deliver_until (medianoche) limita los reintentos de envío. La foto por aplicación guarda usuarios (activity_users) y sesiones (activity_count), y distingue una actividad "unavailable" (NULL) de un día sin uso. Los fallos transitorios se reprograman 30 minutos.');
   N('db_ops','db', L('Bitácora','incidents · incident_entries','incident_error_groups · deployments'),
     'Un incidente agrupa uno o más error_groups; los advisory locks impiden que un grupo quede en dos investigaciones activas. incident_entries es append-only (notas, transiciones, alta y baja de grupos). deployments normaliza markers manuales, de Railway y de GitHub Actions con (provider, external_id) único.');
   N('db_avail','db', L('Disponibilidad','availability_targets · availability_probes','availability_snapshots'),
@@ -537,7 +537,7 @@
   N('fmt_notif','worker', L('notification.Format','mensaje HTML de Telegram','internal/notification/message.go'),
     'Arma el mensaje: ícono por severidad, app y componente, tipo de error, resumen, explicación, ocurrencias, primera y última vez, release, acciones sugeridas y enlaces profundos a Atalaya y a Sentry. Escapa todo el contenido dinámico.');
   N('fmt_report','worker', L('reporting.Format','resumen diario','internal/reporting/reporting.go'),
-    'Compone el reporte de las 20:00: por aplicación, sesiones o "no disponible", errores, ocurrencias, desglose por severidad y accionables; al final, el total del día.');
+    'Compone el reporte de las 20:00: por aplicación, usuarios y sesiones del frontend (o "no disponible"), errores, ocurrencias, desglose por severidad y accionables; al final, el total del día.');
   N('cli_telegram','worker', L('telegram.Client','sendMessage · parse_mode HTML','internal/telegram/client.go'),
     'Único punto de salida hacia Telegram. Lo usan el worker de alertas y el de reportes, pero también — de forma directa, sin pasar por la cola — el checker de disponibilidad, el monitor de salud interna y el monitor de presupuesto.');
   row(CX_L, 1080, 195, ['cli_interp','fmt_notif','fmt_report','cli_telegram']);
@@ -699,7 +699,7 @@
   E('adp_ai','ext_aad','access token');
   E('adp_ai','ext_azure','KQL AppExceptions');
   E('loop_poller','store','Checkpoint · ImportBatch · RecordAttempt');
-  E('loop_report','adp_sentry','FetchActivity — sesiones');
+  E('loop_report','adp_sentry','FetchActivity — usuarios y sesiones');
   E('loop_report','adp_ai','FetchActivity — dcount(SessionId)');
   E('loop_report','store','EnsureDailyReport · SaveDailyActivity');
   E('loop_retention','store','PurgeOldEvents(90 días)');
@@ -857,7 +857,7 @@
     },
     {
       id:'report', title:'Reporte diario · 20:00 ART', color:C_ALERT,
-      desc:'Combina el volumen de errores del día con la actividad real (sesiones) de cada aplicación y lo envía una sola vez por día.',
+      desc:'Combina el volumen de errores de las últimas 24 h con los usuarios del frontend en producción de cada aplicación y lo envía una sola vez por día.',
       segments:[
         ['loop_report','store','db_reports'],
         ['loop_report','adp_sentry','ext_sentry'],
@@ -868,7 +868,7 @@
       steps:[
         'El scheduler chequea cada 30 s si ya son las 20:00 en <code>America/Argentina/Buenos_Aires</code>.',
         '<b>EnsureDailyReport</b> es idempotente por <code>report_date</code>: si el día ya se generó, no vuelve a hacerlo.',
-        'Se pide la actividad a cada fuente — sesiones de Sentry por proyecto, <code>dcount(SessionId)</code> en Azure para Notizap.',
+        'Se pide la actividad del frontend en producción — <code>count_unique(user)</code> y sesiones de Sentry, <code>dcount(UserId)</code> y <code>dcount(SessionId)</code> en Azure para Notizap.',
         'Una fuente caída se guarda como <code>unavailable</code> con <code>activity_count = NULL</code>: distinto de un día con cero sesiones.',
         'El reporte se finaliza congelando errores, ocurrencias, severidades y accionables por aplicación.',
         'El <b>worker de reportes</b> lo reclama, lo formatea y lo envía; los fallos transitorios se reprograman 30 minutos y al llegar a <code>period_end</code> pasa a <code>expired</code>.'

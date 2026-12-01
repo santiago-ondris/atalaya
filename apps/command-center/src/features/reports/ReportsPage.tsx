@@ -97,13 +97,17 @@ export function ReportsPage() {
                 {applications.map((app) => (
                   <section key={app.application}>
                     <h3>{app.display_name}</h3>
-                    {app.activity_status === 'available' ? (
+                    {app.activity_status === 'available' && app.activity_users != null ? (
+                      <>
+                        <strong>{app.activity_users}</strong>
+                        <span> usuarios</span>
+                        <small> · {app.activity_count ?? '—'} sesiones</small>
+                      </>
+                    ) : app.activity_status === 'available' ? (
                       <>
                         <strong>{app.activity_count ?? '—'}</strong>
-                        <span>
-                          {' '}
-                          {app.activity_kind === 'page_views' ? 'vistas' : 'sesiones'}
-                        </span>
+                        <span> sesiones</span>
+                        <small> · usuarios sin identificar</small>
                       </>
                     ) : (
                       <p className="unavailable-copy">Actividad no disponible</p>

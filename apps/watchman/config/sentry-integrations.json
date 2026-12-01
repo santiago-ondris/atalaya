@@ -11,7 +11,7 @@
       "slug": "farmami",
       "integrations": [
         {"component": "backend", "display_name": "Backend", "project": "farmami-backend", "environments": ["production"]},
-        {"component": "frontend", "display_name": "Frontend", "project": "farmami-frontend", "environments": ["vercel-production"]}
+        {"component": "frontend", "display_name": "Frontend", "project": "farmami-frontend", "environments": ["production", "vercel-production"]}
       ]
     },
     {

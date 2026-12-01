@@ -120,8 +120,11 @@ func (client *Client) FetchActivity(ctx context.Context, start, end time.Time) (
 	defer client.gate.release()
 	endpoint := fmt.Sprintf("%s/api/0/organizations/%s/sessions/", client.baseURL, url.PathEscape(client.organization))
 	query := url.Values{
-		"project": {client.project}, "field": {"sum(session)"}, "groupBy": {"session.status"},
+		"project": {client.project}, "field": {"sum(session)", "count_unique(user)"},
 		"interval": {"1h"}, "includeSeries": {"0"}, "start": {start.UTC().Format(time.RFC3339)}, "end": {end.UTC().Format(time.RFC3339)},
+	}
+	for environment := range client.environments {
+		query.Add("environment", environment)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+query.Encode(), nil)
 	if err != nil {
@@ -146,11 +149,19 @@ func (client *Client) FetchActivity(ctx context.Context, start, end time.Time) (
 	if err := json.NewDecoder(io.LimitReader(response.Body, maxResponseBytes)).Decode(&payload); err != nil {
 		return domain.ActivityMetric{}, fmt.Errorf("decode Sentry sessions: %w", err)
 	}
-	var count int64
+	var sessions, users int64
 	for _, group := range payload.Groups {
-		count += int64(group.Totals["sum(session)"])
+		sessions += int64(group.Totals["sum(session)"])
+		users += int64(group.Totals["count_unique(user)"])
 	}
-	return domain.ActivityMetric{Count: count, Kind: "sessions", Source: "sentry"}, nil
+	metric := domain.ActivityMetric{Count: sessions, Kind: "sessions", Source: "sentry"}
+	// Sentry solo cuenta usuarios que el SDK identifica (Sentry.setUser). Si hay
+	// sesiones pero ningún usuario, el frontend no los identifica: el número de
+	// usuarios no se conoce, no es cero.
+	if users > 0 || sessions == 0 {
+		metric.Users = &users
+	}
+	return metric, nil
 }
 
 type apiEvent struct {

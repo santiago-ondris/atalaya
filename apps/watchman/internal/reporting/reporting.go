@@ -34,18 +34,28 @@ type SumSources struct {
 
 func (sum SumSources) FetchActivity(ctx context.Context, start, end time.Time) (domain.ActivityMetric, error) {
 	metric := domain.ActivityMetric{Kind: sum.Kind, Source: sum.Source}
+	var users int64
+	usersKnown := true
 	for _, source := range sum.Sources {
 		item, err := source.FetchActivity(ctx, start, end)
 		if err != nil {
 			return metric, err
 		}
 		metric.Count += item.Count
+		if item.Users == nil {
+			usersKnown = false
+		} else {
+			users += *item.Users
+		}
+	}
+	if usersKnown && len(sum.Sources) > 0 {
+		metric.Users = &users
 	}
 	return metric, nil
 }
 
 type Store interface {
-	EnsureDailyReport(context.Context, string, string, time.Time, time.Time) (domain.DailyReport, bool, error)
+	EnsureDailyReport(ctx context.Context, date, timezone string, start, end, deliverUntil time.Time) (domain.DailyReport, bool, error)
 	SaveDailyActivity(context.Context, string, string, domain.ActivityMetric, error) error
 	FinalizeDailyReport(context.Context, string) error
 	ClaimDailyReport(context.Context, string, time.Time) (domain.DailyReport, error)
@@ -91,18 +101,18 @@ func (scheduler *Scheduler) RunOnce(ctx context.Context, now time.Time) {
 	if local.Hour() < 20 {
 		return
 	}
-	start := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, scheduler.location)
-	end := start.AddDate(0, 0, 1)
-	report, collect, err := scheduler.store.EnsureDailyReport(ctx, start.Format(time.DateOnly), Timezone, start, end)
+	start, end, deliverUntil := reportWindow(local, scheduler.location)
+	date := end.Format(time.DateOnly)
+	report, collect, err := scheduler.store.EnsureDailyReport(ctx, date, Timezone, start, end, deliverUntil)
 	if err != nil {
-		scheduler.logger.Error("failed to ensure daily report", "date", start.Format(time.DateOnly), "error", err)
+		scheduler.logger.Error("failed to ensure daily report", "date", date, "error", err)
 		return
 	}
 	if !collect {
 		return
 	}
 	for _, source := range scheduler.sources {
-		metric, fetchErr := source.Provider.FetchActivity(ctx, start, now)
+		metric, fetchErr := source.Provider.FetchActivity(ctx, start, end)
 		if err := scheduler.store.SaveDailyActivity(ctx, report.ID, source.Application, metric, fetchErr); err != nil {
 			scheduler.logger.Error("failed to save daily activity", "application", source.Application, "error", err)
 			return
@@ -114,6 +124,16 @@ func (scheduler *Scheduler) RunOnce(ctx context.Context, now time.Time) {
 	if err := scheduler.store.FinalizeDailyReport(ctx, report.ID); err != nil {
 		scheduler.logger.Error("failed to finalize daily report", "report_id", report.ID, "error", err)
 	}
+}
+
+// reportWindow devuelve el período del reporte del día de local: las 24 h que
+// terminan a las 20:00 (de 20:00 del día anterior a 20:00 de hoy), y el límite
+// para reintentar el envío, que es la medianoche siguiente.
+func reportWindow(local time.Time, location *time.Location) (start, end, deliverUntil time.Time) {
+	end = time.Date(local.Year(), local.Month(), local.Day(), 20, 0, 0, 0, location)
+	start = end.AddDate(0, 0, -1)
+	deliverUntil = time.Date(local.Year(), local.Month(), local.Day()+1, 0, 0, 0, 0, location)
+	return start, end, deliverUntil
 }
 
 type Worker struct {
@@ -166,15 +186,12 @@ func (worker *Worker) processOne(ctx context.Context) {
 }
 
 func Format(report domain.DailyReport) string {
-	lines := []string{"⚓ <b>Atalaya · Reporte diario</b>", html.EscapeString(report.Date) + " · 20:00 ARG", ""}
+	lines := []string{"⚓ <b>Atalaya · Reporte diario</b>", html.EscapeString(report.Date) + " · últimas 24 h (20:00 a 20:00 ARG)", ""}
 	var totalErrors, totalOccurrences int64
 	for _, app := range report.Applications {
 		totalErrors += app.ErrorCount
 		totalOccurrences += app.OccurrenceCount
-		activity := "no disponible"
-		if app.ActivityCount != nil {
-			activity = fmt.Sprintf("%d sesiones", *app.ActivityCount)
-		}
+		activity := formatActivity(app)
 		lines = append(lines,
 			"<b>"+html.EscapeString(app.DisplayName)+"</b>",
 			fmt.Sprintf("Actividad: %s · Errores: %d · Ocurrencias: %d", activity, app.ErrorCount, app.OccurrenceCount),
@@ -183,4 +200,25 @@ func Format(report domain.DailyReport) string {
 	}
 	lines = append(lines, fmt.Sprintf("<b>Total</b>: %d errores · %d ocurrencias", totalErrors, totalOccurrences))
 	return strings.Join(lines, "\n")
+}
+
+// formatActivity resume la actividad del frontend en producción. Los usuarios
+// son el dato principal; las sesiones quedan como contexto porque se inflan
+// con cada carga o navegación.
+func formatActivity(app domain.DailyReportApplication) string {
+	if app.ActivityStatus != "available" || app.ActivityCount == nil {
+		return "no disponible"
+	}
+	sessions := plural(*app.ActivityCount, "sesión", "sesiones")
+	if app.ActivityUsers == nil {
+		return "usuarios sin identificar (" + sessions + ")"
+	}
+	return plural(*app.ActivityUsers, "usuario", "usuarios") + " (" + sessions + ")"
+}
+
+func plural(n int64, singular, pluralForm string) string {
+	if n == 1 {
+		return "1 " + singular
+	}
+	return fmt.Sprintf("%d %s", n, pluralForm)
 }

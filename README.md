@@ -2,7 +2,7 @@
 
 Atalaya es un centro de comando y observabilidad para monitorear aplicaciones en producción (**Farmami**, **Wheels House**, **Prensap** y **Notizap**).
 
-Combina ingesta multifuente (Sentry & Azure Application Insights), interpretación estructurada mediante LLM (OpenRouter), alertas inteligentes por Telegram, diagramas de arquitectura interactivos, reportes diarios de sesiones/aperturas, seguimiento de incidentes y deploys, observabilidad de costos, status page pública y meta-observabilidad sobre el propio sistema de monitoreo.
+Combina ingesta multifuente (Sentry & Azure Application Insights), interpretación estructurada mediante LLM (OpenRouter), alertas inteligentes por Telegram, diagramas de arquitectura interactivos, reportes diarios de usuarios activos, seguimiento de incidentes y deploys, observabilidad de costos, status page pública y meta-observabilidad sobre el propio sistema de monitoreo.
 
 El Command Center v2 incorpora en desktop un faro 3D como navegación principal:
 cinco ventanas llevan a las fichas operativas y cuatro protagonistas marítimos a
@@ -79,7 +79,7 @@ make down
    - Envíos agrupados por aplicación y fingerprint con ventana de deduplicación y rate limiting anti-ruido.
 
 5. **Reportes Diarios de Actividad**:
-   - Generación automática a las 20:00 ARG (`America/Argentina/Buenos_Aires`) combinando volumen de excepciones con conteo real de sesiones/aperturas.
+   - Generación automática a las 20:00 ARG (`America/Argentina/Buenos_Aires`) sobre las últimas 24 h (20:00 a 20:00), combinando el volumen de excepciones con los usuarios distintos del frontend en producción (y sus sesiones como contexto). Sentry solo cuenta usuarios que el frontend identifica con `Sentry.setUser`; en Notizap, Application Insights usa su identificador anónimo por navegador.
 
 6. **Incidentes y Deploy Markers**:
    - Bitácora interactiva que superpone despliegues exitosos (Railway, GitHub Actions, Vercel, Cloudflare, Azure) con picos de errores.

@@ -17,6 +17,7 @@
 | §2.P1 Índice `interpretations(error_event_id)` | ✅ Hecho | 2026-11-30 |
 | §2.P3 Índice `error_events(integration_id, occurred_at)` | ✅ Hecho | 2026-11-30 |
 | Ruido de la salud interna (auditoría 2026-09, ver §4.C1) | ✅ Hecho | 2026-11-30 |
+| Reporte diario con usuarios reales (§4.C2) | ✅ Hecho; Wheels House necesita `Sentry.setUser` en su frontend | 2026-11-30 |
 | Resto | Pendiente | — |
 
 ---
@@ -441,7 +442,12 @@ Había tres fuentes de avisos repetidos o falsos:
 
 Verificado contra Postgres real: con un `group_summary` programado a futuro y un job en backoff, las tres señales de cola quedan `healthy`; y la secuencia degradado breve → sostenido → oscilación → recuperado sostenido produce exactamente dos mensajes.
 
-**C2. Reporte diario con números poco confiables.** — Pendiente. Suma sesiones de los proyectos backend y frontend de Sentry, no filtra por environment y la ventana real es 00:00–20:00, no el día completo.
+**C2. Reporte diario con números poco confiables.** — ✅ **Hecho (2026-11-30).**
+Objetivo acordado: cuántos usuarios distintos usaron cada app en producción en las últimas 24 h (20:00 a 20:00 ARG).
+- **Qué estaba mal, confirmado contra la API real de Sentry:** el reporte sumaba las "sesiones" de los backends, que en Sentry son requests (1.534 en farmami-backend y 2.621 en wheelshouse-backend en 24 h) y tapaban por completo a las del frontend (21 en prensap). Tampoco filtraba por entorno, y la ventana era 00:00–20:00.
+- **Qué se hizo:** solo se miden los proyectos `frontend`, filtrados por los entornos del catálogo. Se piden usuarios distintos (`count_unique(user)` en Sentry, `dcount(UserId)` en Application Insights) además de las sesiones. La ventana pasa a 20:00–20:00; un nuevo `deliver_until` (medianoche) conserva el plazo de reintento del envío (`migrations/00012`). El reporte y las pantallas del Command Center muestran "N usuarios (M sesiones)", y la tendencia de la ficha de cada app grafica usuarios (los reportes previos quedan como hueco).
+- **Hallazgo lateral:** las sesiones del frontend de farmami llegan con entorno `production`, pero el catálogo solo escuchaba `vercel-production`, así que su actividad siempre daba 0 (y en 90 días no entró ningún error de ese proyecto). Se agregaron ambos entornos en `config/sentry-integrations.json`.
+- **Precisión por app** (datos reales del 2026-11-30): Notizap cuenta personas reales, logueadas o no (7 usuarios, 14 sesiones). Prensap cuenta los usuarios que su frontend identifica (2 usuarios, 20 sesiones); si tiene páginas públicas, los visitantes anónimos no entran. **Wheels House no identifica usuarios** (sesiones sin usuarios), así que el reporte muestra "usuarios sin identificar". *Pendiente fuera de este repo:* llamar a `Sentry.setUser({ id })` después del login en el frontend de Wheels House (y de Farmami, que todavía no tuvo uso para verificarlo). No hace falta una herramienta de analítica nueva para usuarios logueados; sí la haría falta para contar visitantes anónimos en las apps de Sentry.
 
 **C3. Cursor del poller de Sentry.** — Pendiente, a verificar con logs. Guarda el cursor `rel="next"` (más viejo) y recorre el historial antes de volver a la página nueva, así que la latencia crece con el volumen.
 

@@ -88,7 +88,11 @@ func main() {
 					cfg.Sentry.AuthToken, integration.Environments, runtime.MonitoringStartedAt, requestGate, nil)
 				go poller.New(sentryClient, postgresStore, runtime.ID, application.Slug, integration.Component, "sentry",
 					cfg.PollInterval, logger).Run(ctx)
-				activitySources[application.Slug] = append(activitySources[application.Slug], sentryClient)
+				// El reporte diario mide usuarios del frontend: las sesiones de un
+				// backend son requests, no personas.
+				if integration.Component == "frontend" {
+					activitySources[application.Slug] = append(activitySources[application.Slug], sentryClient)
+				}
 				enabled++
 				logger.Info("Sentry polling enabled", "application", application.Slug, "component", integration.Component,
 					"project", integration.Project, "environments", integration.Environments, "interval", cfg.PollInterval)

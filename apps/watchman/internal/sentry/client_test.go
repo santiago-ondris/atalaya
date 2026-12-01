@@ -136,3 +136,39 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (function roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
 	return function(request)
 }
+
+func TestFetchActivityCountsUsersAndFiltersEnvironment(t *testing.T) {
+	cases := []struct {
+		name      string
+		body      string
+		wantUsers *int64
+	}{
+		{"usuarios identificados", `{"groups":[{"totals":{"sum(session)":21,"count_unique(user)":2}}]}`, ptr(2)},
+		{"sesiones sin usuarios: desconocido", `{"groups":[{"totals":{"sum(session)":2,"count_unique(user)":0}}]}`, nil},
+		{"sin actividad: cero", `{"groups":[{"totals":{"sum(session)":0,"count_unique(user)":0}}]}`, ptr(0)},
+	}
+	for _, c := range cases {
+		var query map[string][]string
+		httpClient := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			query = request.URL.Query()
+			return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{},
+				Body: io.NopCloser(strings.NewReader(c.body)), Request: request}, nil
+		})}
+		client := NewClient("https://sentry.example", "org", "prensap-frontend", "t", []string{"production"}, time.Time{}, nil, httpClient)
+		metric, err := client.FetchActivity(context.Background(), time.Now().Add(-24*time.Hour), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := query["environment"]; len(got) != 1 || got[0] != "production" {
+			t.Fatalf("%s: expected environment filter, got %v", c.name, got)
+		}
+		if got := query["field"]; len(got) != 2 || got[1] != "count_unique(user)" {
+			t.Fatalf("%s: expected users field, got %v", c.name, got)
+		}
+		if (metric.Users == nil) != (c.wantUsers == nil) || (metric.Users != nil && *metric.Users != *c.wantUsers) {
+			t.Fatalf("%s: users=%v, want %v", c.name, metric.Users, c.wantUsers)
+		}
+	}
+}
+
+func ptr(v int64) *int64 { return &v }

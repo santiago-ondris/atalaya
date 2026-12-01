@@ -37,17 +37,17 @@ func (store *Postgres) RevokeSession(ctx context.Context, tokenHash []byte, now 
 	return err
 }
 
-func (store *Postgres) EnsureDailyReport(ctx context.Context, date, timezone string, start, end time.Time) (domain.DailyReport, bool, error) {
+func (store *Postgres) EnsureDailyReport(ctx context.Context, date, timezone string, start, end, deliverUntil time.Time) (domain.DailyReport, bool, error) {
 	tx, err := store.pool.Begin(ctx)
 	if err != nil {
 		return domain.DailyReport{}, false, err
 	}
 	defer tx.Rollback(ctx)
 	var report domain.DailyReport
-	err = tx.QueryRow(ctx, `INSERT INTO daily_reports (report_date,timezone,period_start,period_end)
-		VALUES ($1,$2,$3,$4) ON CONFLICT (report_date) DO UPDATE SET report_date=EXCLUDED.report_date
-		RETURNING id::text,report_date::text,timezone,period_start,period_end,status,attempts,COALESCE(last_error,''),created_at,sent_at,expired_at`,
-		date, timezone, start, end).Scan(&report.ID, &report.Date, &report.Timezone, &report.PeriodStart, &report.PeriodEnd,
+	err = tx.QueryRow(ctx, `INSERT INTO daily_reports (report_date,timezone,period_start,period_end,deliver_until)
+		VALUES ($1,$2,$3,$4,$5) ON CONFLICT (report_date) DO UPDATE SET report_date=EXCLUDED.report_date
+		RETURNING id::text,report_date::text,timezone,period_start,period_end,deliver_until,status,attempts,COALESCE(last_error,''),created_at,sent_at,expired_at`,
+		date, timezone, start, end, deliverUntil).Scan(&report.ID, &report.Date, &report.Timezone, &report.PeriodStart, &report.PeriodEnd, &report.DeliverUntil,
 		&report.Status, &report.Attempts, &report.LastError, &report.CreatedAt, &report.SentAt, &report.ExpiredAt)
 	if err != nil {
 		return domain.DailyReport{}, false, fmt.Errorf("ensure daily report: %w", err)
@@ -83,13 +83,14 @@ func (store *Postgres) EnsureDailyReport(ctx context.Context, date, timezone str
 func (store *Postgres) SaveDailyActivity(ctx context.Context, reportID, application string, metric domain.ActivityMetric, cause error) error {
 	status, message := "available", ""
 	var count *int64 = &metric.Count
+	users := metric.Users
 	if cause != nil {
-		status, message, count = "unavailable", cause.Error(), nil
+		status, message, count, users = "unavailable", cause.Error(), nil, nil
 	}
 	result, err := store.pool.Exec(ctx, `UPDATE daily_report_applications item SET
 		activity_count=$3,activity_kind=COALESCE(NULLIF($4,''),activity_kind),activity_source=COALESCE(NULLIF($5,''),activity_source),
-		activity_status=$6,activity_error=NULLIF($7,'') FROM applications a
-		WHERE item.application_id=a.id AND item.report_id=$1 AND a.slug=$2`, reportID, application, count, metric.Kind, metric.Source, status, message)
+		activity_status=$6,activity_error=NULLIF($7,''),activity_users=$8 FROM applications a
+		WHERE item.application_id=a.id AND item.report_id=$1 AND a.slug=$2`, reportID, application, count, metric.Kind, metric.Source, status, message, users)
 	if err != nil {
 		return err
 	}
@@ -113,7 +114,7 @@ func (store *Postgres) FinalizeDailyReport(ctx context.Context, reportID string)
 
 func (store *Postgres) ClaimDailyReport(ctx context.Context, workerID string, now time.Time) (domain.DailyReport, error) {
 	_, err := store.pool.Exec(ctx, `UPDATE daily_reports SET status='expired',expired_at=$1,updated_at=$1
-		WHERE status IN ('collecting','pending','processing') AND period_end <= $1`, now)
+		WHERE status IN ('collecting','pending','processing') AND deliver_until <= $1`, now)
 	if err != nil {
 		return domain.DailyReport{}, err
 	}
@@ -123,11 +124,11 @@ func (store *Postgres) ClaimDailyReport(ctx context.Context, workerID string, no
 	}
 	defer tx.Rollback(ctx)
 	var report domain.DailyReport
-	err = tx.QueryRow(ctx, `SELECT id::text,report_date::text,timezone,period_start,period_end,status,attempts+1,
+	err = tx.QueryRow(ctx, `SELECT id::text,report_date::text,timezone,period_start,period_end,deliver_until,status,attempts+1,
 		COALESCE(last_error,''),created_at,sent_at,expired_at FROM daily_reports
-		WHERE period_end>$1 AND ((status='pending' AND next_attempt_at<=$1) OR (status='processing' AND updated_at<$1-interval '5 minutes'))
+		WHERE deliver_until>$1 AND ((status='pending' AND next_attempt_at<=$1) OR (status='processing' AND updated_at<$1-interval '5 minutes'))
 		ORDER BY next_attempt_at,created_at FOR UPDATE SKIP LOCKED LIMIT 1`, now).Scan(&report.ID, &report.Date, &report.Timezone,
-		&report.PeriodStart, &report.PeriodEnd, &report.Status, &report.Attempts, &report.LastError, &report.CreatedAt, &report.SentAt, &report.ExpiredAt)
+		&report.PeriodStart, &report.PeriodEnd, &report.DeliverUntil, &report.Status, &report.Attempts, &report.LastError, &report.CreatedAt, &report.SentAt, &report.ExpiredAt)
 	if err != nil {
 		return domain.DailyReport{}, err
 	}
@@ -149,7 +150,7 @@ func (store *Postgres) ClaimDailyReport(ctx context.Context, workerID string, no
 func loadDailyReportApplications(ctx context.Context, queryer interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }, reportID string) ([]domain.DailyReportApplication, error) {
-	rows, err := queryer.Query(ctx, `SELECT a.slug,a.display_name,r.activity_count,r.activity_kind,r.activity_source,r.activity_status,
+	rows, err := queryer.Query(ctx, `SELECT a.slug,a.display_name,r.activity_count,r.activity_users,r.activity_kind,r.activity_source,r.activity_status,
 		COALESCE(r.activity_error,''),r.error_count,r.occurrence_count,r.critical_count,r.high_count,r.medium_count,r.low_count,r.actionable_count
 		FROM daily_report_applications r JOIN applications a ON a.id=r.application_id WHERE r.report_id=$1 ORDER BY a.display_name`, reportID)
 	if err != nil {
@@ -160,7 +161,7 @@ func loadDailyReportApplications(ctx context.Context, queryer interface {
 	for rows.Next() {
 		var app domain.DailyReportApplication
 		var critical, high, medium, low int64
-		if err := rows.Scan(&app.Application, &app.DisplayName, &app.ActivityCount, &app.ActivityKind, &app.ActivitySource, &app.ActivityStatus,
+		if err := rows.Scan(&app.Application, &app.DisplayName, &app.ActivityCount, &app.ActivityUsers, &app.ActivityKind, &app.ActivitySource, &app.ActivityStatus,
 			&app.ActivityError, &app.ErrorCount, &app.OccurrenceCount, &critical, &high, &medium, &low, &app.ActionableCount); err != nil {
 			return nil, err
 		}
@@ -209,7 +210,7 @@ func (store *Postgres) FailDailyReport(ctx context.Context, report domain.DailyR
 
 func dailyReportFailureState(now time.Time, report domain.DailyReport, retryable bool) (string, string, time.Time, *time.Time) {
 	next := now.Add(30 * time.Minute)
-	if retryable && report.Attempts < 8 && next.Before(report.PeriodEnd) {
+	if retryable && report.Attempts < 8 && next.Before(report.DeliverUntil) {
 		return "pending", "retryable_failure", next, nil
 	}
 	return "expired", "permanent_failure", next, &now

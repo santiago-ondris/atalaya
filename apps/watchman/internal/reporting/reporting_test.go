@@ -19,7 +19,7 @@ type schedulerStore struct {
 	report    domain.DailyReport
 }
 
-func (store *schedulerStore) EnsureDailyReport(context.Context, string, string, time.Time, time.Time) (domain.DailyReport, bool, error) {
+func (store *schedulerStore) EnsureDailyReport(context.Context, string, string, time.Time, time.Time, time.Time) (domain.DailyReport, bool, error) {
 	store.ensured++
 	return store.report, true, nil
 }
@@ -53,7 +53,7 @@ type failingDeliveryStore struct {
 	retryable bool
 }
 
-func (store *failingDeliveryStore) EnsureDailyReport(context.Context, string, string, time.Time, time.Time) (domain.DailyReport, bool, error) {
+func (store *failingDeliveryStore) EnsureDailyReport(context.Context, string, string, time.Time, time.Time, time.Time) (domain.DailyReport, bool, error) {
 	return domain.DailyReport{}, false, errors.New("unused")
 }
 func (*failingDeliveryStore) SaveDailyActivity(context.Context, string, string, domain.ActivityMetric, error) error {
@@ -119,4 +119,52 @@ func containsText(value, fragment string) bool {
 		}
 	}
 	return false
+}
+
+func TestReportWindowIsLast24HoursEndingAt20(t *testing.T) {
+	location, _ := time.LoadLocation(Timezone)
+	local := time.Date(2026, 11, 30, 20, 0, 30, 0, location)
+	start, end, deliverUntil := reportWindow(local, location)
+	if !start.Equal(time.Date(2026, 11, 29, 20, 0, 0, 0, location)) || !end.Equal(time.Date(2026, 11, 30, 20, 0, 0, 0, location)) {
+		t.Fatalf("unexpected window %s → %s", start, end)
+	}
+	if !deliverUntil.Equal(time.Date(2026, 12, 1, 0, 0, 0, 0, location)) {
+		t.Fatalf("unexpected delivery deadline %s", deliverUntil)
+	}
+}
+
+func TestFormatShowsUsersFirst(t *testing.T) {
+	sessions, users := int64(21), int64(2)
+	app := domain.DailyReportApplication{DisplayName: "Prensap", ActivityStatus: "available", ActivityCount: &sessions, ActivityUsers: &users, SeverityCounts: map[string]int64{}}
+	if msg := Format(domain.DailyReport{Date: "2026-11-30", Applications: []domain.DailyReportApplication{app}}); !containsText(msg, "2 usuarios (21 sesiones)") || !containsText(msg, "últimas 24 h") {
+		t.Fatalf("unexpected message: %s", msg)
+	}
+	one := int64(1)
+	app.ActivityUsers, app.ActivityCount = &one, &one
+	if msg := Format(domain.DailyReport{Date: "2026-11-30", Applications: []domain.DailyReportApplication{app}}); !containsText(msg, "1 usuario (1 sesión)") {
+		t.Fatalf("unexpected singular message: %s", msg)
+	}
+	app.ActivityCount = &sessions
+	app.ActivityUsers = nil
+	if msg := Format(domain.DailyReport{Date: "2026-11-30", Applications: []domain.DailyReportApplication{app}}); !containsText(msg, "usuarios sin identificar (21 sesiones)") {
+		t.Fatalf("unexpected message without users: %s", msg)
+	}
+}
+
+type usersSource struct{ users *int64 }
+
+func (s usersSource) FetchActivity(context.Context, time.Time, time.Time) (domain.ActivityMetric, error) {
+	return domain.ActivityMetric{Count: 5, Users: s.users}, nil
+}
+
+func TestSumSourcesUsersUnknownIfAnySourceUnknown(t *testing.T) {
+	three := int64(3)
+	known, _ := SumSources{Sources: []ActivitySource{usersSource{&three}, usersSource{&three}}}.FetchActivity(context.Background(), time.Time{}, time.Time{})
+	if known.Users == nil || *known.Users != 6 || known.Count != 10 {
+		t.Fatalf("unexpected sum: %+v", known)
+	}
+	unknown, _ := SumSources{Sources: []ActivitySource{usersSource{&three}, usersSource{nil}}}.FetchActivity(context.Background(), time.Time{}, time.Time{})
+	if unknown.Users != nil {
+		t.Fatalf("users should be unknown, got %d", *unknown.Users)
+	}
 }

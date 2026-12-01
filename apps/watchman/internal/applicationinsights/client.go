@@ -115,7 +115,7 @@ func (client *Client) FetchActivity(ctx context.Context, start, end time.Time) (
 | where _ResourceId =~ %q
 | where AppRoleName == "notizap-frontend"
 | where TimeGenerated >= datetime(%s) and TimeGenerated < datetime(%s)
-| summarize Sessions=dcountif(SessionId, isnotempty(SessionId))`, client.resourceID,
+| summarize Sessions=dcountif(SessionId, isnotempty(SessionId)), Users=dcountif(UserId, isnotempty(UserId))`, client.resourceID,
 		start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339))
 	payload, _ := json.Marshal(map[string]string{"query": query})
 	endpoint := fmt.Sprintf("%s/v1/workspaces/%s/query", client.logsBaseURL, url.PathEscape(client.workspaceID))
@@ -138,14 +138,18 @@ func (client *Client) FetchActivity(ctx context.Context, start, end time.Time) (
 	if err := json.NewDecoder(io.LimitReader(response.Body, maxResponseBytes)).Decode(&result); err != nil {
 		return domain.ActivityMetric{}, fmt.Errorf("decode Azure activity: %w", err)
 	}
-	if len(result.Tables) != 1 || len(result.Tables[0].Rows) != 1 || len(result.Tables[0].Rows[0]) != 1 {
+	if len(result.Tables) != 1 || len(result.Tables[0].Rows) != 1 || len(result.Tables[0].Rows[0]) != 2 {
 		return domain.ActivityMetric{}, errors.New("Azure activity result has an unexpected shape")
 	}
-	value, ok := result.Tables[0].Rows[0][0].(float64)
-	if !ok {
-		return domain.ActivityMetric{}, errors.New("Azure activity session count is not numeric")
+	sessions, okSessions := result.Tables[0].Rows[0][0].(float64)
+	users, okUsers := result.Tables[0].Rows[0][1].(float64)
+	if !okSessions || !okUsers {
+		return domain.ActivityMetric{}, errors.New("Azure activity counts are not numeric")
 	}
-	return domain.ActivityMetric{Count: int64(value), Kind: "sessions", Source: "application_insights"}, nil
+	// UserId es el identificador anónimo por navegador del SDK de Application
+	// Insights: cuenta personas (navegadores) aunque no hayan iniciado sesión.
+	userCount := int64(users)
+	return domain.ActivityMetric{Count: int64(sessions), Users: &userCount, Kind: "sessions", Source: "application_insights"}, nil
 }
 
 func (client *Client) accessToken(ctx context.Context) (string, error) {

@@ -164,6 +164,8 @@ export interface DailyReportApplication {
   application: string
   display_name: string
   activity_count?: number
+  /** Usuarios distintos del frontend en producción; ausente si la fuente no los identifica. */
+  activity_users?: number
   activity_kind: 'sessions' | 'page_views'
   activity_source: string
   activity_status: 'available' | 'unavailable'
