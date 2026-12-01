@@ -84,6 +84,6 @@ partir de Safari o jsdom.
 
 ## Cierre
 
-El roadmap `v2-corte-1-plan.md` queda congelado como registro histórico. Los
+El roadmap `docs/history/v2-corte-1-plan.md` queda congelado como registro histórico. Los
 aprendizajes y preguntas que condicionan el trabajo mobile están en
 `docs/handoffs/cortes-2-3-handoff.md`; ese documento no define sprints nuevos.

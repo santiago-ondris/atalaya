@@ -32,7 +32,7 @@ El criterio de éxito era que un único entorno pudiera:
 
 ## 2. Forma de trabajo adoptada
 
-Se modificaron `atalaya-core.md` y `atalaya-plan.md` para registrar el acuerdo de
+Se modificaron `atalaya-core.md` (hoy en `docs/history/`) y `atalaya-plan.md` para registrar el acuerdo de
 trabajo del proyecto:
 
 - el asistente implementa, prueba y documenta;
