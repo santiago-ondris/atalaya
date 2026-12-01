@@ -12,7 +12,8 @@
 | §4.B3 Alerta de presupuesto en segundo plano | ✅ Hecho | 2026-11-30 |
 | §4.B5 Efecto secundario del GET de costos | ✅ Hecho (con B3) | 2026-11-30 |
 | §4.B4 Presupuesto hardcodeado en ruta de respaldo | ✅ Hecho (con B3) | 2026-11-30 |
-| §4.B1 Purga de retención | 🟡 Arreglada, **desactivada a propósito** hasta decidir §3.6 | 2026-11-30 |
+| §4.B1 Purga de retención | 🟡 Arreglada, **desactivada a propósito** hasta decidir §3.6 (confirmado: `EVENT_RETENTION_DAYS` no está seteada en Railway) | 2026-11-30 |
+| §1.1 Exposición del Interpreter | 🟢 Verificado: sin dominio público, solo red privada de Railway. Riesgo inmediato bajo; el token entre servicios queda como defensa en profundidad | 2026-11-30 |
 | Resto | Pendiente | — |
 
 ---
@@ -60,7 +61,7 @@ Consecuencias concretas:
 - El presupuesto mensual por defecto es de **5 USD** (`config.go:214`), así que se agota rápido.
 - La alerta de presupuesto **no avisaría**, porque solo se evalúa cuando alguien abre el Centro de Costos (ver §4.B3). El agotamiento se descubriría recién cuando los eventos reales dejen de interpretarse.
 
-**NO VERIFICADO:** si el servicio del Interpreter tiene hoy un dominio público generado en Railway, o si está únicamente en la red privada del proyecto. El runbook (`docs/runbooks/operational-runbook.md:10`) solo dice que está "deployed en Railway" y no documenta la topología de red. **Esto hay que confirmarlo en el panel de Railway antes que nada.** El fix aplica igual en ambos casos: hoy no hay defensa en profundidad, y cualquier error de configuración futuro (generar un dominio, mover el servicio, exponerlo para debuggear) convierte el problema en explotable sin que nada en el código avise.
+**Verificado el 2026-11-30:** el Interpreter **no tiene dominio público** en Railway, solo el host privado. El abuso descrito arriba no es posible hoy desde afuera; los puntos 2–4 del fix siguen valiendo como defensa en profundidad. Texto original: ~~**NO VERIFICADO:** si el servicio del Interpreter tiene hoy un dominio público generado en Railway, o si está únicamente en la red privada del proyecto. El runbook (`docs/runbooks/operational-runbook.md:10`) solo dice que está "deployed en Railway" y no documenta la topología de red. **Esto hay que confirmarlo en el panel de Railway antes que nada.**~~ El fix aplica igual en ambos casos: hoy no hay defensa en profundidad, y cualquier error de configuración futuro (generar un dominio, mover el servicio, exponerlo para debuggear) convierte el problema en explotable sin que nada en el código avise.
 
 **Fix recomendado:**
 
