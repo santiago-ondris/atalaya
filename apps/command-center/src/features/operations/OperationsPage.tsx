@@ -33,14 +33,27 @@ export function OperationsPage() {
   const [error, setError] = useState('')
   const [deployOpen, setDeployOpen] = useState(false)
 
-  const load = useCallback(() => {
-    setError('')
-    api
-      .timeline(application, component, period)
-      .then(setData)
-      .catch(() => setError('No se pudo cargar la bitácora.'))
-  }, [application, component, period])
-  useEffect(load, [load])
+  const load = useCallback(
+    (signal?: AbortSignal) => {
+      setError('')
+      api
+        .timeline(application, component, period, signal)
+        .then((timeline) => {
+          if (!signal?.aborted) setData(timeline)
+        })
+        .catch(() => {
+          if (!signal?.aborted) setError('No se pudo cargar la bitácora.')
+        })
+    },
+    [application, component, period],
+  )
+  // Cancela el pedido anterior al cambiar de app, componente o período, para que
+  // una respuesta lenta no pise la del filtro elegido.
+  useEffect(() => {
+    const controller = new AbortController()
+    load(controller.signal)
+    return () => controller.abort()
+  }, [load])
   useEffect(() => {
     const next = validApplication(searchParams.get('application'))
     setApplication(next)

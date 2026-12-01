@@ -32,18 +32,27 @@ export function EventsPage({ onSelectEvent }: EventsPageProps) {
 
   useEffect(() => {
     const query = buildQuery(filters, offset)
+    // Al cambiar de filtro o de página se cancela el pedido anterior: si no, una
+    // respuesta lenta podía llegar después y mostrar eventos de otro filtro.
+    const controller = new AbortController()
 
     setIsLoading(true)
     setError('')
 
     api
-      .events(query)
+      .events(query, controller.signal)
       .then((response) => {
+        if (controller.signal.aborted) return
         setEvents(response.events)
         setTotal(response.total)
       })
-      .catch(() => setError('No se pudo consultar la bitácora.'))
-      .finally(() => setIsLoading(false))
+      .catch(() => {
+        if (!controller.signal.aborted) setError('No se pudo consultar la bitácora.')
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setIsLoading(false)
+      })
+    return () => controller.abort()
   }, [filters, offset])
 
   useEffect(() => {

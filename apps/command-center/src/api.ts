@@ -217,15 +217,23 @@ export const api = {
     request<{ integrations: IntegrationStatus[] }>('/api/v1/integrations'),
   systemHealth: (signal?: AbortSignal) =>
     request<SystemHealth>('/api/v1/system/health', { signal }),
-  events: (query: URLSearchParams) =>
+  events: (query: URLSearchParams, signal?: AbortSignal) =>
     request<{ events: EventSummary[]; total: number; limit: number; offset: number }>(
       `/api/v1/events?${query}`,
+      { signal },
     ),
-  event: (id: string) => request<EventDetail>(`/api/v1/events/${id}`),
+  event: (id: string, signal?: AbortSignal) =>
+    request<EventDetail>(`/api/v1/events/${id}`, { signal }),
   reports: () => request<{ reports: DailyReport[] }>('/api/v1/reports?limit=30'),
-  timeline: (application: string, component: string, period: string) =>
+  timeline: (
+    application: string,
+    component: string,
+    period: string,
+    signal?: AbortSignal,
+  ) =>
     request<OperationsTimeline>(
       `/api/v1/operations/timeline?application=${encodeURIComponent(application)}&component=${encodeURIComponent(component)}&period=${period}`,
+      { signal },
     ),
   incident: (id: string) => request<Incident>(`/api/v1/incidents/${id}`),
   createIncident: (title: string, errorGroupIds: string[]) =>

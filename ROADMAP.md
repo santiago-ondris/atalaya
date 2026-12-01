@@ -12,13 +12,17 @@
 | §4.B3 Alerta de presupuesto en segundo plano | ✅ Hecho | 2026-11-30 |
 | §4.B5 Efecto secundario del GET de costos | ✅ Hecho (con B3) | 2026-11-30 |
 | §4.B4 Presupuesto hardcodeado en ruta de respaldo | ✅ Hecho (con B3) | 2026-11-30 |
-| §4.B1 Purga de retención | 🟡 Arreglada, **desactivada a propósito** hasta decidir §3.6 (confirmado: `EVENT_RETENTION_DAYS` no está seteada en Railway) | 2026-11-30 |
+| §4.B1 Purga de retención | ✅ Arreglada. Decisión: no se conservan eventos viejos (se descarta §3.6). Se activa seteando `EVENT_RETENTION_DAYS` en Railway | 2026-11-30 |
 | §1.1 Exposición del Interpreter | 🟢 Verificado: sin dominio público, solo red privada de Railway. Riesgo inmediato bajo; el token entre servicios queda como defensa en profundidad | 2026-11-30 |
 | §2.P1 Índice `interpretations(error_event_id)` | ✅ Hecho | 2026-11-30 |
 | §2.P3 Índice `error_events(integration_id, occurred_at)` | ✅ Hecho | 2026-11-30 |
 | Ruido de la salud interna (auditoría 2026-09, ver §4.C1) | ✅ Hecho | 2026-11-30 |
 | Reporte diario con usuarios reales (§4.C2) | ✅ Hecho; Wheels House necesita `Sentry.setUser` en su frontend | 2026-11-30 |
-| Resto | Pendiente | — |
+| §2.F1 Respuestas tardías de un filtro anterior | ✅ Hecho | 2026-11-30 |
+| §1.2 Login: caída por memoria con Argon2 | ✅ Hecho (tope de verificaciones simultáneas) | 2026-11-30 |
+| §3.6 Retención en dos niveles | ⛔ Descartado: no interesa conservar eventos viejos | 2026-11-30 |
+| §4.C3 Cursor del poller de Sentry | ⛔ Descartado por decisión del usuario | 2026-11-30 |
+| Resto (§1.1 token, P2, P4–P11, F2–F6, §3, §4.A, B6, B7) | Opcional, sin urgencia | — |
 
 ---
 
@@ -77,6 +81,8 @@ Consecuencias concretas:
 ---
 
 ### 1.2 El login no tiene rate limiting ni bloqueo: fuerza bruta y DoS por consumo de memoria
+
+> ✅ **Punto 2 del fix, hecho (2026-11-30):** `auth.Service` permite como mucho 2 verificaciones Argon2id a la vez (≈128 MiB en el peor caso). Un login que no consigue lugar en 1 s recibe 503 con `Retry-After`, sin calcular el KDF; el Command Center muestra "Probá de nuevo en unos segundos" en lugar de "contraseña incorrecta". Verificado con tests (incluido `-race`): 10 logins simultáneos nunca superan 2 verificaciones en paralelo. Los puntos 1, 3 y 4 (límite por IP, retardo constante, alerta de intentos fallidos) quedan como opcionales: con una herramienta de uso personal y una contraseña fuerte, la fuerza bruta es un riesgo teórico; la caída por memoria era el riesgo real.
 
 **Severidad: alta.**
 
@@ -252,6 +258,8 @@ Sin ninguna condición temporal: materializa el producto de *todos* los eventos 
 
 #### F1. Ningún fetch se cancela: condiciones de carrera que muestran datos incorrectos — impacto MEDIO, esfuerzo BAJO
 
+> ✅ **Hecho (2026-11-30).** Eventos, Bitácora y Detalle de evento cancelan el pedido anterior con `AbortController` al cambiar de filtro, página o id, e ignoran respuestas de pedidos ya cancelados. `EventsPage.test.tsx` reproduce la carrera (respuesta lenta del filtro anterior, rápida del nuevo): con el código viejo la pantalla filtrada por farmami mostraba un evento de prensap; con el arreglo muestra el correcto.
+
 **Dónde:** verificado por grep — **no hay un solo `AbortController` en todo `apps/command-center/src/`**.
 - `features/events/EventsPage.tsx:27-41` — el efecto depende de `[filters, offset]` y no tiene función de limpieza.
 - `features/operations/OperationsPage.tsx:33-40` — ídem, depende de aplicación/componente/período.
@@ -349,6 +357,8 @@ Estas propuestas **no repiten** lo que ya está planificado en `v2-corte-1-plan.
 
 ### 3.6 Retención en dos niveles con rollups históricos
 
+> ⛔ **Descartado (2026-11-30):** no interesa conservar historial de eventos viejos. La purga de §4.B1 se puede activar tal cual.
+
 **Qué problema resuelve.** La retención es un borrado duro a los 90 días (`EVENT_RETENTION_DAYS`, `retention/worker.go`), así que no hay forma de ver tendencias anuales ni de comparar un mes contra el mismo mes del año anterior. ~~Hoy, además, la purga **no funciona en absoluto** (§4.B1)~~ La purga ya funciona (§4.B1, 2026-11-30) pero quedó **desactivada por defecto** justamente para que esta decisión se tome antes de borrar nada. Es el próximo paso natural para cerrar B1.
 
 **Qué implica construirla.** Antes de purgar, agregar a tablas de rollup diario por aplicación y severidad (conteos, costo LLM, latencias) y conservarlas indefinidamente — son pocos bytes por día. Eso permite borrar los eventos crudos con tranquilidad y además alimenta P4 (el resumen de costos deja de agregar el historial completo) y 3.3 (los SLOs leen los rollups). En la UI, una pantalla de tendencias con comparación entre períodos.
@@ -395,7 +405,9 @@ Problemas reales pero que **no** son urgentes como los de §1, separados para no
 
 > **Qué se hizo:** la migración `00009_retention_cascade.sql` agrega `ON DELETE CASCADE` a `interpretations.error_event_id`, `interpretations.job_id` y a un tercer bloqueo que la auditoría no listaba: `alert_windows.first_interpretation_id` (de `00002`), que habría frenado el borrado de las interpretaciones. Si la purga falla, el worker ahora avisa por Telegram (como mucho una vez por día, porque corre cada 24 h). Verificado contra Postgres real: con un evento de 120 días y toda su cadena (job → interpretación → alert window → notification job), la purga de 90 días borra el evento viejo y su cadena, y conserva intacto el evento reciente. La migración también se revierte sin errores.
 >
-> **Por qué está desactivada:** `EVENT_RETENTION_DAYS` pasó a admitir `0` (= sin purga) y ese es ahora el valor por defecto. El repo arrancó el 2026-08-06, así que en producción ya hay eventos de más de 90 días; activar la purga los borraría de inmediato. **Pendiente:** decidir qué se conserva (§3.6) y, recién ahí, setear `EVENT_RETENTION_DAYS` en Railway. **Verificar en Railway que esa variable no esté ya seteada explícitamente a 90**, porque en ese caso la purga se activaría con este deploy.
+> **Actualización 2026-11-30:** se decidió no conservar eventos viejos (§3.6 descartado). Para activar la purga basta con setear `EVENT_RETENTION_DAYS` (por ejemplo `90`) en el Watchman en Railway; la primera corrida borra de inmediato todo lo anterior a ese plazo, salvo los eventos vinculados a incidentes.
+>
+> **Por qué estaba desactivada:** `EVENT_RETENTION_DAYS` pasó a admitir `0` (= sin purga) y ese es ahora el valor por defecto. El repo arrancó el 2026-08-06, así que en producción ya hay eventos de más de 90 días; activar la purga los borraría de inmediato. **Pendiente:** decidir qué se conserva (§3.6) y, recién ahí, setear `EVENT_RETENTION_DAYS` en Railway. **Verificar en Railway que esa variable no esté ya seteada explícitamente a 90**, porque en ese caso la purga se activaría con este deploy.
 >
 > Texto original de la auditoría:
 
@@ -449,7 +461,7 @@ Objetivo acordado: cuántos usuarios distintos usaron cada app en producción en
 - **Hallazgo lateral:** las sesiones del frontend de farmami llegan con entorno `production`, pero el catálogo solo escuchaba `vercel-production`, así que su actividad siempre daba 0 (y en 90 días no entró ningún error de ese proyecto). Se agregaron ambos entornos en `config/sentry-integrations.json`.
 - **Precisión por app** (datos reales del 2026-11-30): Notizap cuenta personas reales, logueadas o no (7 usuarios, 14 sesiones). Prensap cuenta los usuarios que su frontend identifica (2 usuarios, 20 sesiones); si tiene páginas públicas, los visitantes anónimos no entran. **Wheels House no identifica usuarios** (sesiones sin usuarios), así que el reporte muestra "usuarios sin identificar". *Pendiente fuera de este repo:* llamar a `Sentry.setUser({ id })` después del login en el frontend de Wheels House (y de Farmami, que todavía no tuvo uso para verificarlo). No hace falta una herramienta de analítica nueva para usuarios logueados; sí la haría falta para contar visitantes anónimos en las apps de Sentry.
 
-**C3. Cursor del poller de Sentry.** — Pendiente, a verificar con logs. Guarda el cursor `rel="next"` (más viejo) y recorre el historial antes de volver a la página nueva, así que la latencia crece con el volumen.
+**C3. Cursor del poller de Sentry.** — ⛔ Descartado por decisión del usuario (2026-11-30). Guarda el cursor `rel="next"` (más viejo) y recorre el historial antes de volver a la página nueva, así que la latencia crece con el volumen.
 
 ---
 

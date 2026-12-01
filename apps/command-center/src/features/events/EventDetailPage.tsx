@@ -19,10 +19,18 @@ export function EventDetailPage({ eventId, onBack }: EventDetailPageProps) {
   const [incidentResult, setIncidentResult] = useState('')
 
   useEffect(() => {
+    const controller = new AbortController()
+    setEvent(null)
+    setError('')
     api
-      .event(eventId)
-      .then(setEvent)
-      .catch(() => setError('No se pudo cargar el detalle técnico.'))
+      .event(eventId, controller.signal)
+      .then((detail) => {
+        if (!controller.signal.aborted) setEvent(detail)
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setError('No se pudo cargar el detalle técnico.')
+      })
+    return () => controller.abort()
   }, [eventId])
 
   if (error) {

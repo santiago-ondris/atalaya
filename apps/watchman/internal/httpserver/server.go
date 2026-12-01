@@ -165,6 +165,11 @@ func (s *Server) login(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 	token, expiresAt, err := s.auth.Login(request.Context(), body.Password, time.Now())
+	if errors.Is(err, auth.ErrBusy) {
+		w.Header().Set("Retry-After", "2")
+		writeJSON(w, 503, map[string]string{"error": "login busy, retry later"})
+		return
+	}
 	if errors.Is(err, auth.ErrInvalidCredentials) {
 		time.Sleep(250 * time.Millisecond)
 		writeJSON(w, 401, map[string]string{"error": "invalid credentials"})

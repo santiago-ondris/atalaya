@@ -62,3 +62,62 @@ func TestLoginRejectsWrongPassword(t *testing.T) {
 		t.Fatalf("expected invalid credentials, got %v", err)
 	}
 }
+
+func TestLoginRejectsWhenVerificationSlotsAreFull(t *testing.T) {
+	service := New(&memoryStore{}, testHash, time.Hour)
+	for range maxConcurrentVerifications {
+		service.verifications <- struct{}{} // simula verificaciones en curso
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	if _, _, err := service.Login(ctx, "atalaya_local", time.Now()); err != ErrBusy {
+		t.Fatalf("expected ErrBusy with no free slots, got %v", err)
+	}
+	if time.Since(started) > 500*time.Millisecond {
+		t.Fatal("should give up quickly instead of computing Argon2")
+	}
+	<-service.verifications
+	if _, _, err := service.Login(context.Background(), "atalaya_local", time.Now()); err != nil {
+		t.Fatalf("login should work once a slot frees up: %v", err)
+	}
+}
+
+func TestConcurrentLoginsNeverExceedSlotLimit(t *testing.T) {
+	service := New(&memoryStore{}, testHash, time.Hour)
+	var maxSeen int
+	done := make(chan struct{})
+	observerDone := make(chan struct{})
+	go func() {
+		defer close(observerDone)
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				if n := len(service.verifications); n > maxSeen {
+					maxSeen = n
+				}
+			}
+		}
+	}()
+	results := make(chan error, 10)
+	for range 10 {
+		go func() {
+			_, _, err := service.Login(context.Background(), "wrong", time.Now())
+			results <- err
+		}()
+	}
+	busy := 0
+	for range 10 {
+		if err := <-results; err == ErrBusy {
+			busy++
+		}
+	}
+	close(done)
+	<-observerDone
+	if maxSeen > maxConcurrentVerifications {
+		t.Fatalf("saw %d concurrent verifications, limit is %d", maxSeen, maxConcurrentVerifications)
+	}
+	t.Logf("10 logins simultáneos: %d rechazados con ErrBusy, máximo en paralelo %d", busy, maxSeen)
+}

@@ -16,6 +16,17 @@ import (
 
 var ErrInvalidCredentials = errors.New("invalid credentials")
 
+// ErrBusy indica que ya hay demasiadas verificaciones de contraseña en curso.
+var ErrBusy = errors.New("too many concurrent login attempts")
+
+// Cada verificación Argon2id reserva la memoria indicada en el hash (64 MiB con
+// los parámetros del proyecto). Sin un tope, unas decenas de logins simultáneos
+// alcanzan para que el contenedor se quede sin memoria y se caiga el Watchman.
+const (
+	maxConcurrentVerifications = 2
+	verificationSlotWait       = time.Second
+)
+
 type SessionStore interface {
 	CreateSession(context.Context, []byte, time.Time) error
 	SessionValid(context.Context, []byte, time.Time) (bool, error)
@@ -23,17 +34,22 @@ type SessionStore interface {
 }
 
 type Service struct {
-	store        SessionStore
-	passwordHash string
-	duration     time.Duration
+	store         SessionStore
+	passwordHash  string
+	duration      time.Duration
+	verifications chan struct{}
 }
 
 func New(store SessionStore, passwordHash string, duration time.Duration) *Service {
-	return &Service{store: store, passwordHash: passwordHash, duration: duration}
+	return &Service{store: store, passwordHash: passwordHash, duration: duration,
+		verifications: make(chan struct{}, maxConcurrentVerifications)}
 }
 
 func (s *Service) Login(ctx context.Context, password string, now time.Time) (string, time.Time, error) {
-	valid, err := VerifyPassword(password, s.passwordHash)
+	valid, err := s.verify(ctx, password)
+	if errors.Is(err, ErrBusy) {
+		return "", time.Time{}, ErrBusy
+	}
 	if err != nil || !valid {
 		return "", time.Time{}, ErrInvalidCredentials
 	}
@@ -47,6 +63,22 @@ func (s *Service) Login(ctx context.Context, password string, now time.Time) (st
 		return "", time.Time{}, fmt.Errorf("persist session: %w", err)
 	}
 	return token, expiresAt, nil
+}
+
+// verify corre la verificación Argon2id solo si consigue un lugar libre. Espera
+// como mucho verificationSlotWait; si no, devuelve ErrBusy sin calcular nada.
+func (s *Service) verify(ctx context.Context, password string) (bool, error) {
+	timer := time.NewTimer(verificationSlotWait)
+	defer timer.Stop()
+	select {
+	case s.verifications <- struct{}{}:
+	case <-timer.C:
+		return false, ErrBusy
+	case <-ctx.Done():
+		return false, ErrBusy
+	}
+	defer func() { <-s.verifications }()
+	return VerifyPassword(password, s.passwordHash)
 }
 
 func (s *Service) Valid(ctx context.Context, token string, now time.Time) (bool, error) {

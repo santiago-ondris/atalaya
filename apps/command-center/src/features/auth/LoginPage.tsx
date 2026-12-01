@@ -20,8 +20,14 @@ export function LoginPage({ onSuccess }: LoginPageProps) {
     try {
       await api.login(password)
       onSuccess()
-    } catch {
-      setError('La contraseña no coincide.')
+    } catch (err) {
+      // 401 es contraseña incorrecta; cualquier otro error (por ejemplo, el
+      // servidor ocupado con demasiados intentos a la vez) no es culpa de la clave.
+      setError(
+        err instanceof Error && err.message === 'unauthorized'
+          ? 'La contraseña no coincide.'
+          : 'No se pudo iniciar sesión. Probá de nuevo en unos segundos.',
+      )
     } finally {
       setIsSubmitting(false)
     }
