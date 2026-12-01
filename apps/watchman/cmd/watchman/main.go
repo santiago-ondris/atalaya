@@ -55,7 +55,7 @@ func main() {
 	activitySources := map[string][]reporting.ActivitySource{}
 	interpreterClient := interpreter.NewClient(cfg.Interpreter.URL, cfg.Interpreter.Timeout, nil)
 	go interpreter.NewWorker(postgresStore, interpreterClient, cfg.Interpreter.WorkerID, cfg.Interpreter.PollInterval,
-		cfg.Telegram.InterpreterCooldown, logger).Run(ctx)
+		logger).Run(ctx)
 	logger.Info("interpretation worker enabled", "interpreter_url", cfg.Interpreter.URL)
 	var telegramClient *telegram.Client
 	if cfg.Telegram.Enabled() {

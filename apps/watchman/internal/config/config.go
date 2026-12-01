@@ -113,7 +113,6 @@ type TelegramConfig struct {
 	DeduplicationWindow time.Duration
 	RateLimitWindow     time.Duration
 	RateLimitPerApp     int
-	InterpreterCooldown time.Duration
 	AtalayaPublicURL    string
 }
 
@@ -196,10 +195,6 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	cfg.Telegram.RateLimitPerApp, err = positiveInt("TELEGRAM_RATE_LIMIT_PER_APP", 10)
-	if err != nil {
-		return Config{}, err
-	}
-	cfg.Telegram.InterpreterCooldown, err = durationSeconds("TELEGRAM_INTERPRETER_ALERT_COOLDOWN_SECONDS", 1800)
 	if err != nil {
 		return Config{}, err
 	}

@@ -14,6 +14,9 @@
 | §4.B4 Presupuesto hardcodeado en ruta de respaldo | ✅ Hecho (con B3) | 2026-11-30 |
 | §4.B1 Purga de retención | 🟡 Arreglada, **desactivada a propósito** hasta decidir §3.6 (confirmado: `EVENT_RETENTION_DAYS` no está seteada en Railway) | 2026-11-30 |
 | §1.1 Exposición del Interpreter | 🟢 Verificado: sin dominio público, solo red privada de Railway. Riesgo inmediato bajo; el token entre servicios queda como defensa en profundidad | 2026-11-30 |
+| §2.P1 Índice `interpretations(error_event_id)` | ✅ Hecho | 2026-11-30 |
+| §2.P3 Índice `error_events(integration_id, occurred_at)` | ✅ Hecho | 2026-11-30 |
+| Ruido de la salud interna (auditoría 2026-09, ver §4.C1) | ✅ Hecho | 2026-11-30 |
 | Resto | Pendiente | — |
 
 ---
@@ -108,6 +111,8 @@ Ordenadas por relación impacto/esfuerzo: las primeras son las que más rinden p
 
 #### P1. Falta el índice `interpretations(error_event_id)` — impacto ALTO, esfuerzo TRIVIAL
 
+> ✅ **Hecho (2026-11-30)** en `migrations/00010_event_lookup_indexes.sql`. Medido contra Postgres real con 20.000 eventos interpretados: el `COUNT` de `ListEventPage` con filtro de severidad bajó de **5.617 ms a 123 ms**, y el plan pasó de un seq scan de `interpretations` por evento a un index scan.
+
 **Dónde:** ninguna migración lo crea. Verificado: los únicos índices sobre `interpretations` son la PK, el `UNIQUE (job_id)` de `migrations/00001:117` y los dos de `migrations/00008:5-6` (`created_at`, `model`).
 
 **Por qué es un problema:** cinco consultas calientes filtran esa tabla por `error_event_id`, y todas hacen hoy un **seq scan completo de `interpretations`**:
@@ -140,6 +145,8 @@ El índice compuesto con `created_at DESC` sirve además al `ORDER BY ... LIMIT 
 - **(b)** Mejor a largo plazo: pasar a paginación por keyset (`WHERE occurred_at < $cursor ORDER BY occurred_at DESC LIMIT n`) y reemplazar el total exacto por un conteo acotado (`LIMIT 1000` + "más de 1000") o un valor cacheado por unos minutos. El `OFFSET` creciente de `EventsPage.tsx:73-74` tiene además el problema clásico de degradarse en páginas profundas.
 
 #### P3. Falta el índice `error_events(integration_id, occurred_at)` — impacto ALTO, esfuerzo TRIVIAL
+
+> ✅ **Hecho (2026-11-30)** en la misma migración que P1. Con 20.000 eventos la mejora es chica (0,57 ms → 0,31 ms para una integración en 7 días), porque el índice por fecha ya acotaba bastante; gana peso a medida que crece el historial.
 
 **Dónde:** `migrations/00001:83-87` crea `(error_group_id, occurred_at DESC)` y `(occurred_at DESC)`, pero no la combinación por integración. Existe el `UNIQUE (integration_id, source_event_id)` de `00001:79-80`, que sirve para la igualdad por integración pero no ordena ni filtra por fecha.
 
@@ -423,6 +430,20 @@ Cadena: `server.go:136` → `budget.go:46` → `maybeAlert` → `sender.Send`. U
 
 **B7. Condición muerta en la transición de estado de incidentes.**
 `store/operations.go:275`: `if current == "investigating" && status == "investigating" || current != "investigating" && status != "investigating"`. La primera mitad ya fue descartada en `:272` por el `current == status → ErrConflict`. No causa un bug observable, pero la condición es difícil de leer y oculta la regla real (solo se permite entrar y salir de `investigating`). *Fix:* reescribirla como una tabla de transiciones válidas explícita.
+
+### C. Pendientes de la auditoría anterior (2026-09) que este documento no listaba
+
+**C1. Ruido en las alertas de salud interna.** — ✅ **Hecho (2026-11-30).**
+Había tres fuentes de avisos repetidos o falsos:
+- **Falso positivo de `telegram_queue` en cada alerta de evento.** Cada alerta programa un `group_summary` para cuando cierra la ventana de deduplicación (15 min), pero el monitor medía la antigüedad desde `created_at`. A los 5 minutos de cualquier alerta llegaba un "telegram_queue: degradado" y al cerrar la ventana un "recuperado". Lo mismo pasaba con `interpreter_queue` para jobs esperando su backoff de reintento. *Fix:* el atraso y los conteos se miden desde `available_at`, y Telegram tolera 15 min por el rate limit por app.
+- **Sin histéresis.** Cada cambio de estado mandaba un mensaje, así que una señal que oscilaba generaba pares degradado/recuperado en cada vuelta. *Fix:* `migrations/00011_health_alert_hysteresis.sql` agrega `alerted_unhealthy`; el monitor avisa solo cuando un estado nuevo se sostiene 3 minutos y difiere del último avisado. De paso, una señal nueva que aparece sana ya no manda un "recuperado".
+- **Alerta duplicada del Interpreter.** Cada job fallido encolaba además un `interpreter_degraded` por cada bloque de 30 min, que se sumaba a la señal `interpreter_queue` del monitor. Con la key de OpenRouter revocada, eso era un aviso cada media hora durante semanas. *Fix:* se eliminó ese encolado (y la variable `TELEGRAM_INTERPRETER_ALERT_COOLDOWN_SECONDS`); el aviso sale solo por la señal del monitor, con histéresis.
+
+Verificado contra Postgres real: con un `group_summary` programado a futuro y un job en backoff, las tres señales de cola quedan `healthy`; y la secuencia degradado breve → sostenido → oscilación → recuperado sostenido produce exactamente dos mensajes.
+
+**C2. Reporte diario con números poco confiables.** — Pendiente. Suma sesiones de los proyectos backend y frontend de Sentry, no filtra por environment y la ventana real es 00:00–20:00, no el día completo.
+
+**C3. Cursor del poller de Sentry.** — Pendiente, a verificar con logs. Guarda el cursor `rel="next"` (más viejo) y recorre el historial antes de volver a la página nueva, así que la latencia crece con el volumen.
 
 ---
 

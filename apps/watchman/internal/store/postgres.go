@@ -529,7 +529,10 @@ func enqueueEventAlert(ctx context.Context, tx pgx.Tx, job domain.Interpretation
 	return nil
 }
 
-func (store *Postgres) FailInterpretationJob(ctx context.Context, job domain.InterpretationJob, cause error, retryable bool, alertCooldown time.Duration) error {
+// FailInterpretationJob reprograma o marca como fallido un job. El aviso por
+// Telegram de un Interpreter degradado lo emite el monitor de salud interna
+// (señal interpreter_queue), no este método: antes se emitían los dos.
+func (store *Postgres) FailInterpretationJob(ctx context.Context, job domain.InterpretationJob, cause error, retryable bool) error {
 	status := "failed"
 	availableAt := time.Now()
 	if retryable && job.Attempts < job.MaxAttempts {
@@ -537,23 +540,8 @@ func (store *Postgres) FailInterpretationJob(ctx context.Context, job domain.Int
 		delay := time.Minute * time.Duration(1<<(job.Attempts-1))
 		availableAt = availableAt.Add(delay)
 	}
-	tx, err := store.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `UPDATE interpretation_jobs SET status=$2,available_at=$3,locked_at=NULL,locked_by=NULL,last_error=$4,updated_at=now() WHERE id=$1`, job.ID, status, availableAt, cause.Error()); err != nil {
-		return err
-	}
-	if status == "failed" {
-		bucket := time.Now().UTC().Truncate(alertCooldown).Format(time.RFC3339)
-		key := "interpreter-degraded:" + bucket
-		if _, err := tx.Exec(ctx, `INSERT INTO notification_jobs (kind,deduplication_key)
-			VALUES ('interpreter_degraded',$1) ON CONFLICT DO NOTHING`, key); err != nil {
-			return err
-		}
-	}
-	return tx.Commit(ctx)
+	_, err := store.pool.Exec(ctx, `UPDATE interpretation_jobs SET status=$2,available_at=$3,locked_at=NULL,locked_by=NULL,last_error=$4,updated_at=now() WHERE id=$1`, job.ID, status, availableAt, cause.Error())
+	return err
 }
 
 func (store *Postgres) ClaimNotificationJob(ctx context.Context, workerID string) (domain.NotificationJob, error) {

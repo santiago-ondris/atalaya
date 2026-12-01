@@ -484,7 +484,7 @@
   N('loop_report','ingest', L('reporting.Scheduler','tick 30s · dispara ≥ 20:00 ART','internal/reporting/reporting.go'),
     'Chequea cada 30 segundos si ya son las 20:00 en America/Argentina/Buenos_Aires. Si el reporte del día todavía no fue generado, congela los límites UTC del día, pide la actividad a cada fuente y lo finaliza dejándolo pendiente de envío.');
   N('loop_meta','ingest', L('meta.Monitor + Heartbeat','cada 60s · latido cada 30s','internal/meta/monitor.go'),
-    'Meta-observabilidad: cada worker escribe su latido en service_heartbeats y el monitor evalúa señales — heartbeat vencido (>90s), pollers detenidos, backlog de interpretación (pendientes, atrasados >5min, ≥3 fallos en 15min) y backlog de Telegram. Sólo notifica en la transición de estado.');
+    'Meta-observabilidad: cada worker escribe su latido en service_heartbeats y el monitor evalúa señales — heartbeat vencido (>90s), pollers detenidos, backlog de interpretación (listos sin tomar >5min, ≥3 fallos en 15min) y backlog de Telegram (listos sin enviar >15min); el atraso se mide desde available_at. Solo notifica cuando un estado nuevo se sostiene 3 minutos, así una señal que oscila no genera avisos repetidos.');
   N('loop_retention','ingest', L('retention.Worker','cada 24h · EVENT_RETENTION_DAYS (0 = off)','internal/retention/worker.go'),
     'Purga en segundo plano los eventos anteriores al período de retención. Corre una vez al arranque y luego cada 24 horas; con EVENT_RETENTION_DAYS=0 (el valor por defecto) el worker queda deshabilitado. Si la purga falla, avisa por Telegram.');
   row(CX_L, 370, 185, ['loop_poller','loop_avail','loop_report','loop_meta','loop_retention']);

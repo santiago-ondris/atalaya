@@ -84,16 +84,45 @@ func (m *Monitor) cycle(ctx context.Context) {
 		}
 	}
 }
+
+// alertDwell es cuánto tiene que sostenerse un estado antes de avisarlo. Evita
+// que una señal que oscila (un pico breve de cola, un deploy) mande un par
+// "degradado"/"recuperado" en cada vuelta del monitor.
+const alertDwell = 3 * time.Minute
+
 func (m *Monitor) transition(ctx context.Context, s Signal) {
 	unhealthy := s.Status != "healthy"
-	var changed bool
-	err := m.Pool.QueryRow(ctx, `INSERT INTO health_signal_states(signal,unhealthy,detail,changed_at)VALUES($1,$2,$3,now()) ON CONFLICT(signal)DO UPDATE SET unhealthy=excluded.unhealthy,detail=excluded.detail,changed_at=CASE WHEN health_signal_states.unhealthy<>excluded.unhealthy THEN now() ELSE health_signal_states.changed_at END RETURNING (xmax=0 OR changed_at>now()-interval '2 seconds')`, s.Name, unhealthy, s.Detail).Scan(&changed)
-	if err == nil && changed && m.Sender != nil {
-		state := "recuperado"
-		if unhealthy {
-			state = "degradado"
-		}
-		_, _, _ = m.Sender.Send(ctx, fmt.Sprintf("Atalaya · salud interna\n%s: %s\n%s", s.Name, state, s.Detail))
+	var changedAt time.Time
+	var alerted *bool
+	err := m.Pool.QueryRow(ctx, `INSERT INTO health_signal_states(signal,unhealthy,detail,changed_at)VALUES($1,$2,$3,now()) ON CONFLICT(signal)DO UPDATE SET unhealthy=excluded.unhealthy,detail=excluded.detail,changed_at=CASE WHEN health_signal_states.unhealthy<>excluded.unhealthy THEN now() ELSE health_signal_states.changed_at END RETURNING changed_at,alerted_unhealthy`, s.Name, unhealthy, s.Detail).Scan(&changedAt, &alerted)
+	if err != nil || m.Sender == nil || !shouldAlert(unhealthy, changedAt, alerted, m.Now(), alertDwell) {
+		return
+	}
+	if _, _, err := m.Sender.Send(ctx, fmt.Sprintf("Atalaya · salud interna\n%s: %s\n%s", s.Name, stateLabel(s.Status), s.Detail)); err != nil {
+		return // se reintenta en el próximo ciclo
+	}
+	_, _ = m.Pool.Exec(ctx, `UPDATE health_signal_states SET alerted_unhealthy=$2,alerted_at=now() WHERE signal=$1`, s.Name, unhealthy)
+}
+
+// shouldAlert decide si corresponde avisar: el estado actual difiere del último
+// avisado y se sostuvo al menos dwell. Una señal nunca avisada se asume sana,
+// así que la primera vez que aparece sana no manda un "recuperado".
+func shouldAlert(unhealthy bool, changedAt time.Time, alerted *bool, now time.Time, dwell time.Duration) bool {
+	lastAlerted := alerted != nil && *alerted
+	if unhealthy == lastAlerted {
+		return false
+	}
+	return now.Sub(changedAt) >= dwell
+}
+
+func stateLabel(status string) string {
+	switch status {
+	case "healthy":
+		return "recuperado"
+	case "unknown":
+		return "sin evaluar"
+	default:
+		return "degradado"
 	}
 }
 
@@ -132,17 +161,24 @@ func (m *Monitor) Health(ctx context.Context) (Health, error) {
 	h.Queues["stale_pollers"] = stale
 	for _, q := range []struct{ name, table string }{{"interpreter_pending", "interpretation_jobs"}, {"telegram_pending", "notification_jobs"}} {
 		var count int64
-		query := fmt.Sprintf("SELECT count(*) FROM %s WHERE status IN ('pending','processing')", q.table)
+		// Solo cuenta lo que ya está listo para procesarse: los reintentos con
+		// backoff y los resúmenes agrupados programados a futuro no son backlog.
+		query := fmt.Sprintf("SELECT count(*) FROM %s WHERE status IN ('pending','processing') AND available_at <= now()", q.table)
 		if e := m.Pool.QueryRow(ctx, query).Scan(&count); e == nil {
 			h.Queues[q.name] = count
 		}
 	}
+	// El atraso se mide desde available_at (cuándo el job quedó listo), no desde
+	// created_at: un group_summary se crea al abrir la ventana de alerta pero se
+	// programa para cuando cierra, y un reintento espera su backoff a propósito.
+	// Telegram tolera 15 min porque el rate limit por app puede retener jobs
+	// hasta 10 min (ventana por defecto).
 	var oldInterpreter, failedInterpreter, oldTelegram int64
 	interpreterErr := errors.Join(
-		m.Pool.QueryRow(ctx, `SELECT count(*) FROM interpretation_jobs WHERE status='pending' AND created_at<$1`, now.Add(-5*time.Minute)).Scan(&oldInterpreter),
+		m.Pool.QueryRow(ctx, `SELECT count(*) FROM interpretation_jobs WHERE status='pending' AND available_at<$1`, now.Add(-5*time.Minute)).Scan(&oldInterpreter),
 		m.Pool.QueryRow(ctx, `SELECT count(*) FROM interpretation_jobs WHERE status='failed' AND updated_at>$1`, now.Add(-15*time.Minute)).Scan(&failedInterpreter),
 	)
-	telegramErr := m.Pool.QueryRow(ctx, `SELECT count(*) FROM notification_jobs WHERE status IN('pending','processing') AND created_at<$1`, now.Add(-5*time.Minute)).Scan(&oldTelegram)
+	telegramErr := m.Pool.QueryRow(ctx, `SELECT count(*) FROM notification_jobs WHERE status IN('pending','processing') AND available_at<$1`, now.Add(-15*time.Minute)).Scan(&oldTelegram)
 	h.Signals = append(h.Signals,
 		evaluated("pollers", staleErr, stale > 0, detail(stale, "detenidos")),
 		evaluated("interpreter_queue", interpreterErr, oldInterpreter > 0 || failedInterpreter >= 3 || h.Queues["interpreter_pending"] >= 20, fmt.Sprintf("pendientes=%d atrasados=%d fallos_15m=%d", h.Queues["interpreter_pending"], oldInterpreter, failedInterpreter)),
