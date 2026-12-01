@@ -485,8 +485,8 @@
     'Chequea cada 30 segundos si ya son las 20:00 en America/Argentina/Buenos_Aires. Si el reporte del día todavía no fue generado, congela los límites UTC del día, pide la actividad a cada fuente y lo finaliza dejándolo pendiente de envío.');
   N('loop_meta','ingest', L('meta.Monitor + Heartbeat','cada 60s · latido cada 30s','internal/meta/monitor.go'),
     'Meta-observabilidad: cada worker escribe su latido en service_heartbeats y el monitor evalúa señales — heartbeat vencido (>90s), pollers detenidos, backlog de interpretación (pendientes, atrasados >5min, ≥3 fallos en 15min) y backlog de Telegram. Sólo notifica en la transición de estado.');
-  N('loop_retention','ingest', L('retention.Worker','cada 24h · EVENT_RETENTION_DAYS=90','internal/retention/worker.go'),
-    'Purga en segundo plano los eventos anteriores al período de retención. Corre una vez al arranque y luego cada 24 horas; si retentionDays no es positivo, el worker queda deshabilitado.');
+  N('loop_retention','ingest', L('retention.Worker','cada 24h · EVENT_RETENTION_DAYS (0 = off)','internal/retention/worker.go'),
+    'Purga en segundo plano los eventos anteriores al período de retención. Corre una vez al arranque y luego cada 24 horas; con EVENT_RETENTION_DAYS=0 (el valor por defecto) el worker queda deshabilitado. Si la purga falla, avisa por Telegram.');
   row(CX_L, 370, 185, ['loop_poller','loop_avail','loop_report','loop_meta','loop_retention']);
 
   // --- Persistencia ---
@@ -528,7 +528,7 @@
   N('w_report','worker', L('reporting.Worker','entrega del reporte diario','internal/reporting/reporting.go'),
     'Toma el reporte del día ya finalizado, lo formatea y lo envía por Telegram. Registra el intento y, si el envío falla de forma transitoria, lo reprograma; al alcanzar period_end el reporte pasa a expired.');
   N('w_budget','worker', L('costs.BudgetMonitor','LLM_MONTHLY_BUDGET_USD = 5.00','internal/costs/budget.go'),
-    'Calcula el consumo del mes sobre interpretations y avisa por Telegram al superar el 80% del presupuesto, con un cooldown de 24 horas entre alertas. Se ejecuta a demanda desde GET /api/v1/system/costs.');
+    'Calcula el consumo del mes sobre interpretations y avisa por Telegram al superar el 80% del presupuesto, con un cooldown de 24 horas entre alertas. Se evalúa en segundo plano cada 15 minutos; GET /api/v1/system/costs solo lee el resumen.');
   row(CX_L, 940, 195, ['w_interp','w_notif','w_report','w_budget']);
 
   // --- Salida / formato ---
@@ -920,7 +920,7 @@
       steps:[
         'Cada fila de <code>interpretations</code> conserva input/output/total tokens, <code>estimated_cost_usd</code> y <code>latency_ms</code>.',
         'El costo usa <code>numeric</code>, no punto flotante; <code>NULL</code> significa que el proveedor no informó lo suficiente para estimarlo.',
-        '<code>GET /api/v1/system/costs</code> dispara <b>CheckBudget</b>, que agrega el gasto del mes por aplicación y por modelo.',
+        'El <b>BudgetMonitor</b> corre <b>CheckBudget</b> cada 15 minutos en segundo plano; <code>GET /api/v1/system/costs</code> solo lee el resumen del mes por aplicación y por modelo.',
         'Si el consumo supera el 80% de <code>LLM_MONTHLY_BUDGET_USD</code> (5 USD por defecto) se manda una alerta a Telegram.',
         'El aviso tiene un cooldown de 24 horas: el presupuesto no genera ruido diario.',
         'El <b>CostCenter</b> del Command Center muestra la barra de presupuesto consumido y el desglose por aplicación y por modelo.'
@@ -981,7 +981,7 @@
         ['loop_retention','store','db_events']
       ],
       steps:[
-        'El <b>retention.Worker</b> corre al arrancar y luego cada 24 h, purgando los eventos anteriores a <code>EVENT_RETENTION_DAYS</code> (90 por defecto).',
+        'El <b>retention.Worker</b> corre al arrancar y luego cada 24 h, purgando los eventos anteriores a <code>EVENT_RETENTION_DAYS</code> (desactivado por defecto con <code>0</code>).',
         'La sanitización ocurre dos veces: en el adapter de Go antes de persistir, y otra vez en Python antes de mandar nada al LLM.',
         'Toda respuesta HTTP sale con <code>X-Content-Type-Options: nosniff</code>, <code>X-Frame-Options: DENY</code> y <code>Referrer-Policy</code>.',
         'Los cuerpos se leen con <code>MaxBytesReader</code> y los decoders rechazan campos desconocidos.',

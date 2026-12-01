@@ -24,7 +24,7 @@ Este manual contiene los procedimientos operativos para la administración, mant
 | `TELEGRAM_BOT_TOKEN`          | Token del bot de alertas de Telegram   | `123456:ABC-DEF...`                 |
 | `TELEGRAM_CHAT_ID`            | ID del chat privado o grupo de alertas | `-10012345678`                      |
 | `LLM_MONTHLY_BUDGET_USD`      | Presupuesto mensual de LLM (USD)       | `5.00`                              |
-| `EVENT_RETENTION_DAYS`        | Días de retención de eventos           | `90`                                |
+| `EVENT_RETENTION_DAYS`        | Días de retención (`0` = sin purga)    | `0` (por defecto) o `90`            |
 | `HEALTHCHECKS_PING_URL`       | Dead man's switch heartbeat URL        | `https://hc-ping.com/...`           |
 
 ---
@@ -95,4 +95,4 @@ temporal hasta los cortes mobile.
 
 ## 5. Mantenimiento y Purga de Datos
 
-- El worker `retention` purga automáticamente en segundo plano eventos y ocurrencias más antiguas que `EVENT_RETENTION_DAYS` (90 días por defecto), protegiendo aquellos asociados a incidentes activos.
+- El worker `retention` purga en segundo plano los eventos más antiguos que `EVENT_RETENTION_DAYS`, protegiendo los asociados a incidentes. Está desactivado por defecto (`0`). Al activarlo, cada evento purgado arrastra en cascada su job e interpretación y las alert windows que esa interpretación abrió (migración `00009`). Si la purga falla, el worker avisa por Telegram.

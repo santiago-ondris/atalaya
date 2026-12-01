@@ -155,17 +155,18 @@ func main() {
 	}
 
 	// Retention worker
-	retentionWorker := retention.NewWorker(postgresStore, cfg.EventRetentionDays, 24*time.Hour, logger)
+	retentionWorker := retention.NewWorker(postgresStore, telegramClient, cfg.EventRetentionDays, 24*time.Hour, logger)
 	go retentionWorker.Start(ctx)
 
 	// Budget monitor
 	budgetMonitor := costs.NewBudgetMonitor(postgresStore, telegramClient, cfg.LLMMonthlyBudgetUSD, logger)
+	go budgetMonitor.Run(ctx, 15*time.Minute)
 
 	authService := auth.New(postgresStore, cfg.Auth.PasswordHash, cfg.Auth.SessionDuration)
 	server := httpserver.New(cfg.HTTPAddress, databaseWithQueries{Pool: pool, Postgres: postgresStore}, authService, logger, cfg.ReadinessTimeout, cfg.Auth.CookieSecure)
 	server.ConfigureDeploymentHooks(cfg.Deployments.IngestToken, cfg.Deployments.RailwayToken)
 	server.ConfigureHealth(monitor)
-	server.ConfigureBudgetMonitor(budgetMonitor)
+	server.ConfigureCosts(budgetMonitor)
 	serverErrors := make(chan error, 1)
 
 	go func() {

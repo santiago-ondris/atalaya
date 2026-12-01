@@ -73,7 +73,7 @@ make down
 3. **Control y Presupuesto de Costos LLM**:
    - Monitoreo en tiempo real de tokens consumidos (prompt/completion), latencia y costo en USD acumulado por aplicación y por modelo.
    - Presupuesto mensual configurable (`LLM_MONTHLY_BUDGET_USD`, por defecto `$5.00 USD`).
-   - Alertas por Telegram al alcanzar el 80% o 100% del presupuesto mensual.
+   - Alerta por Telegram al superar el 80% del presupuesto mensual, evaluada en segundo plano cada 15 minutos (como mucho un aviso por día).
 
 4. **Alertas Inteligentes por Telegram**:
    - Envíos agrupados por aplicación y fingerprint con ventana de deduplicación y rate limiting anti-ruido.
@@ -90,7 +90,7 @@ make down
    - Meta-observabilidad interna que detecta pollers detenidos, backlog creciente, degradación del Interpreter y dead man's switch con Healthchecks.io.
 
 8. **Hardening, Retención y Respaldos**:
-   - Limpieza automática en segundo plano de eventos mayores a `EVENT_RETENTION_DAYS` (90 días por defecto).
+   - Limpieza automática en segundo plano de eventos mayores a `EVENT_RETENTION_DAYS`. Desactivada por defecto (`0`) hasta definir qué se conserva de los eventos viejos; si la purga falla, avisa por Telegram.
    - Cabeceras de seguridad HTTP, rate limiters, validación estricta de esquemas y scripts de backup/restore en `deploy/scripts/`.
 
 9. **Experiencia Operativa v2**:

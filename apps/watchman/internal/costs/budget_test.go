@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/santiago-ondris/atalaya/apps/watchman/internal/domain"
 )
@@ -79,5 +80,36 @@ func TestBudgetMonitorDoesNotAlertWhenUnderThreshold(t *testing.T) {
 
 	if len(sender.sentMessages) != 0 {
 		t.Fatalf("expected 0 Telegram alerts sent, got %d", len(sender.sentMessages))
+	}
+}
+
+func TestBudgetSummaryDoesNotAlert(t *testing.T) {
+	store := &stubCostStore{summary: domain.CostSummary{MonthlyCostUSD: 4.90}}
+	sender := &stubTelegramSender{}
+	monitor := NewBudgetMonitor(store, sender, 5.0, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	summary, err := monitor.Summary(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if summary.BudgetUsedPercent < 80 {
+		t.Fatalf("expected summary over threshold, got %.1f%%", summary.BudgetUsedPercent)
+	}
+	if len(sender.sentMessages) != 0 {
+		t.Fatalf("Summary must be read-only, but sent %d alerts", len(sender.sentMessages))
+	}
+}
+
+func TestBudgetRunChecksWithoutAnyHTTPRequest(t *testing.T) {
+	store := &stubCostStore{summary: domain.CostSummary{MonthlyCostUSD: 4.50}}
+	sender := &stubTelegramSender{}
+	monitor := NewBudgetMonitor(store, sender, 5.0, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // Run evalúa una vez al arrancar y sale al ver el contexto cancelado.
+	monitor.Run(ctx, time.Hour)
+
+	if len(sender.sentMessages) != 1 {
+		t.Fatalf("expected the background check to alert once, got %d", len(sender.sentMessages))
 	}
 }

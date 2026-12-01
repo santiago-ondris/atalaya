@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -35,7 +36,15 @@ func NewClient(token, chatID string, timeout time.Duration, httpClient *http.Cli
 	return &Client{endpoint: "https://api.telegram.org/bot" + token + "/sendMessage", chatID: chatID, httpClient: httpClient}
 }
 
+// ErrNotConfigured se devuelve al enviar con un cliente nil. main.go pasa un
+// *Client nil a varios componentes cuando Telegram no está configurado, y esos
+// componentes lo reciben como una interfaz no nil.
+var ErrNotConfigured = errors.New("telegram client not configured")
+
 func (client *Client) Send(ctx context.Context, text string) (int64, int, error) {
+	if client == nil {
+		return 0, 0, ErrNotConfigured
+	}
 	payload, err := json.Marshal(map[string]any{
 		"chat_id": client.chatID, "text": text, "parse_mode": "HTML", "disable_web_page_preview": true,
 	})

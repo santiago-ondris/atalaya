@@ -2,6 +2,7 @@ package meta
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -126,8 +127,8 @@ func (m *Monitor) Health(ctx context.Context) (Health, error) {
 			h.Signals = append(h.Signals, Signal{Name: name, Status: "unknown", Detail: "sin heartbeat"})
 		}
 	}
-	stale := int64(0)
-	_ = m.Pool.QueryRow(ctx, `SELECT count(*) FROM integrations WHERE enabled AND (last_attempt_at IS NULL OR last_attempt_at < $1)`, now.Add(-3*m.PollInterval)).Scan(&stale)
+	var stale int64
+	staleErr := m.Pool.QueryRow(ctx, stalePollersQuery, now.Add(-3*m.PollInterval)).Scan(&stale)
 	h.Queues["stale_pollers"] = stale
 	for _, q := range []struct{ name, table string }{{"interpreter_pending", "interpretation_jobs"}, {"telegram_pending", "notification_jobs"}} {
 		var count int64
@@ -137,10 +138,16 @@ func (m *Monitor) Health(ctx context.Context) (Health, error) {
 		}
 	}
 	var oldInterpreter, failedInterpreter, oldTelegram int64
-	_ = m.Pool.QueryRow(ctx, `SELECT count(*) FROM interpretation_jobs WHERE status='pending' AND created_at<$1`, now.Add(-5*time.Minute)).Scan(&oldInterpreter)
-	_ = m.Pool.QueryRow(ctx, `SELECT count(*) FROM interpretation_jobs WHERE status='failed' AND updated_at>$1`, now.Add(-15*time.Minute)).Scan(&failedInterpreter)
-	_ = m.Pool.QueryRow(ctx, `SELECT count(*) FROM notification_jobs WHERE status IN('pending','processing') AND created_at<$1`, now.Add(-5*time.Minute)).Scan(&oldTelegram)
-	h.Signals = append(h.Signals, Signal{Name: "pollers", Status: state(stale > 0), Detail: detail(stale, "detenidos")}, Signal{Name: "interpreter_queue", Status: state(oldInterpreter > 0 || failedInterpreter >= 3 || h.Queues["interpreter_pending"] >= 20), Detail: fmt.Sprintf("pendientes=%d atrasados=%d fallos_15m=%d", h.Queues["interpreter_pending"], oldInterpreter, failedInterpreter)}, Signal{Name: "telegram_queue", Status: state(oldTelegram > 0 || h.Queues["telegram_pending"] >= 20), Detail: fmt.Sprintf("pendientes=%d atrasados=%d", h.Queues["telegram_pending"], oldTelegram)})
+	interpreterErr := errors.Join(
+		m.Pool.QueryRow(ctx, `SELECT count(*) FROM interpretation_jobs WHERE status='pending' AND created_at<$1`, now.Add(-5*time.Minute)).Scan(&oldInterpreter),
+		m.Pool.QueryRow(ctx, `SELECT count(*) FROM interpretation_jobs WHERE status='failed' AND updated_at>$1`, now.Add(-15*time.Minute)).Scan(&failedInterpreter),
+	)
+	telegramErr := m.Pool.QueryRow(ctx, `SELECT count(*) FROM notification_jobs WHERE status IN('pending','processing') AND created_at<$1`, now.Add(-5*time.Minute)).Scan(&oldTelegram)
+	h.Signals = append(h.Signals,
+		evaluated("pollers", staleErr, stale > 0, detail(stale, "detenidos")),
+		evaluated("interpreter_queue", interpreterErr, oldInterpreter > 0 || failedInterpreter >= 3 || h.Queues["interpreter_pending"] >= 20, fmt.Sprintf("pendientes=%d atrasados=%d fallos_15m=%d", h.Queues["interpreter_pending"], oldInterpreter, failedInterpreter)),
+		evaluated("telegram_queue", telegramErr, oldTelegram > 0 || h.Queues["telegram_pending"] >= 20, fmt.Sprintf("pendientes=%d atrasados=%d", h.Queues["telegram_pending"], oldTelegram)),
+	)
 	for _, s := range h.Signals {
 		if s.Status != "healthy" {
 			h.Status = "degraded"
@@ -149,6 +156,23 @@ func (m *Monitor) Health(ctx context.Context) (Health, error) {
 	}
 	return h, nil
 }
+
+// stalePollersQuery cuenta integraciones habilitadas cuyo último intento de
+// polling (registrado en source_checkpoints) es más viejo que el umbral. Una
+// integración que nunca se intentó se mide desde su creación, para no marcar
+// como detenida una recién dada de alta antes de su primer ciclo.
+const stalePollersQuery = `SELECT count(*) FROM integrations i LEFT JOIN source_checkpoints c ON c.integration_id = i.id WHERE i.enabled AND COALESCE(c.last_attempt_at, i.created_at) < $1`
+
+// evaluated arma una señal a partir de una condición de degradación. Si la
+// consulta que la alimenta falló, la señal queda en "unknown" con el error como
+// detalle: un fallo de evaluación nunca debe reportarse como "healthy".
+func evaluated(name string, err error, degraded bool, okDetail string) Signal {
+	if err != nil {
+		return Signal{Name: name, Status: "unknown", Detail: "no se pudo evaluar: " + err.Error()}
+	}
+	return Signal{Name: name, Status: state(degraded), Detail: okDetail}
+}
+
 func state(b bool) string {
 	if b {
 		return "degraded"

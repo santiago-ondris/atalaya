@@ -4,6 +4,17 @@
 > Alcance: `apps/watchman` (Go, 41 archivos / ~6.200 líneas), `apps/interpreter` (Python FastAPI, ~550 líneas), `apps/command-center` (React + TS, ~4.300 líneas), migraciones SQL, `compose.yaml`, workflow de CI y la Pages Function de Cloudflare.
 > Cada hallazgo fue verificado leyendo el código y el esquema reales. Lo que no se pudo verificar está marcado explícitamente como **NO VERIFICADO**.
 
+## Estado
+
+| Punto | Estado | Fecha |
+|---|---|---|
+| §4.B2 Watchdog de pollers | ✅ Hecho | 2026-11-30 |
+| §4.B3 Alerta de presupuesto en segundo plano | ✅ Hecho | 2026-11-30 |
+| §4.B5 Efecto secundario del GET de costos | ✅ Hecho (con B3) | 2026-11-30 |
+| §4.B4 Presupuesto hardcodeado en ruta de respaldo | ✅ Hecho (con B3) | 2026-11-30 |
+| §4.B1 Purga de retención | 🟡 Arreglada, **desactivada a propósito** hasta decidir §3.6 | 2026-11-30 |
+| Resto | Pendiente | — |
+
 ---
 
 ## Resumen
@@ -14,7 +25,7 @@ Lo más importante, en el orden en que conviene atacarlo:
 
 1. **El Interpreter no tiene ninguna autenticación** (§1.1). Es un proxy abierto hacia OpenRouter con la API key del proyecto. Es el único hallazgo con impacto económico directo.
 2. **El login no tiene rate limiting ni lockout** (§1.2). Fuerza bruta ilimitada contra la única credencial del sistema y, además, DoS trivial: cada intento reserva 64 MiB para Argon2.
-3. **Tres bugs de correctitud que anulan features enteras** (§4.B): la purga de retención nunca borra nada, el watchdog de pollers detenidos nunca dispara y la alerta de presupuesto LLM solo corre si una persona abre el Centro de Costos. Son baratos de arreglar y hoy dan una falsa sensación de cobertura.
+3. ~~**Tres bugs de correctitud que anulan features enteras** (§4.B)~~ — **resuelto el 2026-11-30**, ver §4.B1–B3. Texto original: la purga de retención nunca borra nada, el watchdog de pollers detenidos nunca dispara y la alerta de presupuesto LLM solo corre si una persona abre el Centro de Costos. Son baratos de arreglar y hoy dan una falsa sensación de cobertura.
 4. **Dos índices faltantes** (§2.P1 y §2.P3) que son una migración de cuatro líneas y hoy convierten la pantalla de Eventos y la de Costos en consultas O(N×M) sobre todo el historial.
 5. El resto de rendimiento y el endurecimiento de cabeceras/CSRF (§4.A) pueden esperar a después de los puntos 1–4.
 
@@ -329,7 +340,7 @@ Estas propuestas **no repiten** lo que ya está planificado en `v2-corte-1-plan.
 
 ### 3.6 Retención en dos niveles con rollups históricos
 
-**Qué problema resuelve.** La retención es un borrado duro a los 90 días (`EVENT_RETENTION_DAYS`, `retention/worker.go`), así que no hay forma de ver tendencias anuales ni de comparar un mes contra el mismo mes del año anterior. Hoy, además, la purga **no funciona en absoluto** (§4.B1), así que la decisión de qué conservar todavía está abierta y conviene resolverla junto con ese fix.
+**Qué problema resuelve.** La retención es un borrado duro a los 90 días (`EVENT_RETENTION_DAYS`, `retention/worker.go`), así que no hay forma de ver tendencias anuales ni de comparar un mes contra el mismo mes del año anterior. ~~Hoy, además, la purga **no funciona en absoluto** (§4.B1)~~ La purga ya funciona (§4.B1, 2026-11-30) pero quedó **desactivada por defecto** justamente para que esta decisión se tome antes de borrar nada. Es el próximo paso natural para cerrar B1.
 
 **Qué implica construirla.** Antes de purgar, agregar a tablas de rollup diario por aplicación y severidad (conteos, costo LLM, latencias) y conservarlas indefinidamente — son pocos bytes por día. Eso permite borrar los eventos crudos con tranquilidad y además alimenta P4 (el resumen de costos deja de agregar el historial completo) y 3.3 (los SLOs leen los rollups). En la UI, una pantalla de tendencias con comparación entre períodos.
 
@@ -371,19 +382,39 @@ Problemas reales pero que **no** son urgentes como los de §1, separados para no
 
 ### B. Bugs de correctitud graves
 
-**B1. La purga de retención nunca borra nada: falla siempre con violación de foreign key.**
+**B1. La purga de retención nunca borra nada: falla siempre con violación de foreign key.** — 🟡 **Arreglado, desactivado a propósito (2026-11-30).**
+
+> **Qué se hizo:** la migración `00009_retention_cascade.sql` agrega `ON DELETE CASCADE` a `interpretations.error_event_id`, `interpretations.job_id` y a un tercer bloqueo que la auditoría no listaba: `alert_windows.first_interpretation_id` (de `00002`), que habría frenado el borrado de las interpretaciones. Si la purga falla, el worker ahora avisa por Telegram (como mucho una vez por día, porque corre cada 24 h). Verificado contra Postgres real: con un evento de 120 días y toda su cadena (job → interpretación → alert window → notification job), la purga de 90 días borra el evento viejo y su cadena, y conserva intacto el evento reciente. La migración también se revierte sin errores.
+>
+> **Por qué está desactivada:** `EVENT_RETENTION_DAYS` pasó a admitir `0` (= sin purga) y ese es ahora el valor por defecto. El repo arrancó el 2026-08-06, así que en producción ya hay eventos de más de 90 días; activar la purga los borraría de inmediato. **Pendiente:** decidir qué se conserva (§3.6) y, recién ahí, setear `EVENT_RETENTION_DAYS` en Railway. **Verificar en Railway que esa variable no esté ya seteada explícitamente a 90**, porque en ese caso la purga se activaría con este deploy.
+>
+> Texto original de la auditoría:
+
+
 `store/postgres.go:932-945` ejecuta `DELETE FROM error_events WHERE occurred_at < ...`. Pero `interpretations.error_event_id` referencia `error_events(id)` **sin `ON DELETE CASCADE`** (`migrations/00001:118` — comparar con `interpretation_jobs` en `:91`, que sí lo tiene). En cuanto un evento viejo tiene una interpretación —es decir, casi todos—, el `DELETE` es rechazado por Postgres con error 23503. El worker lo registra como `"failed to purge old events"` (`retention/worker.go:58-60`) y sigue adelante. Consecuencia: **`EVENT_RETENTION_DAYS` no tiene ningún efecto**, la base crece sin límite y la feature de "limpieza automática en segundo plano" del README no existe en la práctica. Y hay un segundo bloqueo detrás del primero: aunque `error_events` cascadeara a `interpretation_jobs`, `interpretations.job_id` también referencia `interpretation_jobs(id)` sin cascada (`00001:117`). *Fix:* decidir la política y hacerla explícita — borrar las interpretaciones junto con sus eventos (migración que agregue `ON DELETE CASCADE` a ambas FK) o, mejor, conservar agregados antes de purgar (§3.6). En cualquier caso, el worker debería alertar por Telegram cuando la purga falla, no solo escribir un log. **Hay que verificar también cuánto creció la base en producción** antes de activar una purga que de golpe borre 90 días de golpe.
 
-**B2. El watchdog de pollers detenidos nunca dispara: consulta una columna que no existe.**
+**B2. El watchdog de pollers detenidos nunca dispara: consulta una columna que no existe.** — ✅ **Hecho (2026-11-30).**
+
+> **Qué se hizo:** la consulta (`meta/monitor.go`, `stalePollersQuery`) lee `last_attempt_at` desde `source_checkpoints`. Usa `LEFT JOIN` con `COALESCE(c.last_attempt_at, i.created_at)`, así que una integración que nunca se intentó también se detecta como detenida, salvo si se creó hace menos de tres intervalos de polling. Las otras tres consultas del monitor tampoco descartan más sus errores: si una consulta falla, su señal queda en `unknown` con el error como detalle, en lugar de figurar como `healthy`. Verificado contra Postgres real: la consulta vieja falla con `column "last_attempt_at" does not exist` y la nueva cuenta solo la integración detenida, sin marcar ni la viva ni la recién creada.
+>
+> Texto original de la auditoría:
+
+
 `meta/monitor.go:130` ejecuta `SELECT count(*) FROM integrations WHERE enabled AND (last_attempt_at IS NULL OR last_attempt_at < $1)`. Pero `last_attempt_at` **no es una columna de `integrations`**: pertenece a `source_checkpoints` (`migrations/00001:32`; el resto del código la usa correctamente desde ahí, p. ej. `store/postgres.go:354` y `:811`). Ninguna migración la agrega a `integrations` — verificado en las ocho. La consulta falla con `column "last_attempt_at" does not exist`, y el error se descarta con `_ =`, así que `stale` queda en 0 **para siempre**. Consecuencias: `Queues["stale_pollers"]` siempre informa 0 y la señal `pollers` siempre figura como `healthy` (`:143`), tanto en `GET /api/v1/system/health` como en la evaluación que decide las alertas de Telegram (`monitor.go:76-78`). **Si un poller se detiene, el sistema que existe para detectarlo dice que todo está bien.** Es el fallo más grave de los tres, porque es exactamente la clase de problema que la meta-observabilidad promete cubrir. *Fix:* cambiar la consulta a `FROM source_checkpoints c JOIN integrations i ON i.id = c.integration_id WHERE i.enabled AND (c.last_attempt_at IS NULL OR c.last_attempt_at < $1)`, dejar de descartar el error (al menos loguearlo) y agregar un test que corra contra el esquema real. Conviene revisar con la misma lupa las otras cuatro consultas de `monitor.go:140-142` que también usan `_ =`.
 
-**B3. La alerta de presupuesto LLM solo se evalúa si una persona abre el Centro de Costos.**
+**B3. La alerta de presupuesto LLM solo se evalúa si una persona abre el Centro de Costos.** — ✅ **Hecho (2026-11-30).**
+
+> **Qué se hizo:** `BudgetMonitor.Run` arranca desde `main.go` y evalúa el presupuesto al iniciar y luego cada 15 minutos. El endpoint `GET /api/v1/system/costs` ahora llama a `Summary`, que solo lee: resuelve también B5. De paso, `telegram.Client.Send` devuelve un error en vez de hacer panic cuando el cliente es nil (Telegram sin configurar). Antes ese caso solo podía romper un request; ahora habría tirado abajo el proceso, porque el chequeo corre en segundo plano.
+>
+> Texto original de la auditoría:
+
+
 `costs.BudgetMonitor.CheckBudget` (`costs/budget.go:39-50`) es lo que compara el gasto contra el presupuesto y dispara el aviso al 80%. Verificado por grep: su **único** llamador en producción es el handler HTTP `GET /api/v1/system/costs` (`httpserver/server.go:136`). No hay ticker, no hay worker, no hay nada en `cmd/watchman/main.go:162` más que la construcción del monitor. Es decir: el presupuesto se puede agotar por completo sin ninguna notificación mientras nadie entre a esa pantalla, lo cual contradice la feature 3 del README ("Alertas por Telegram al alcanzar el 80% o 100% del presupuesto mensual"). Agrava §1.1: si alguien abusa del Interpreter, el aviso no llega. *Fix:* arrancar una goroutine en `main.go` que llame a `CheckBudget` cada 15–30 minutos, al estilo de los otros workers. El `maybeAlert` ya tiene cooldown de 24 h y mutex (`budget.go:52-61`), así que es seguro invocarlo periódicamente. Efecto lateral deseable: el handler HTTP deja de tener un efecto secundario (ver B5).
 
-**B4. Ruta de respaldo del endpoint de costos con presupuesto hardcodeado.**
+**B4. Ruta de respaldo del endpoint de costos con presupuesto hardcodeado.** — ✅ **Hecho con B3 (2026-11-30):** se eliminó la rama muerta; si no hay monitor configurado, el endpoint responde 503.
 `httpserver/server.go:145` llama a `GetCostSummary(ctx, 5.0)` con el valor literal en lugar de `LLM_MONTHLY_BUDGET_USD`. Hoy es código inalcanzable, porque `main.go:168` siempre configura el monitor y la rama de `:135` siempre gana; pero si alguna vez se omite esa configuración, el porcentaje de presupuesto se calcularía contra 5 USD en silencio, sin importar lo configurado. *Fix:* pasar el presupuesto real al servidor o eliminar la rama muerta.
 
-**B5. `GET /api/v1/system/costs` tiene un efecto secundario: puede enviar un mensaje de Telegram.**
+**B5. `GET /api/v1/system/costs` tiene un efecto secundario: puede enviar un mensaje de Telegram.** — ✅ **Hecho con B3 (2026-11-30).**
 Cadena: `server.go:136` → `budget.go:46` → `maybeAlert` → `sender.Send`. Un GET no debería provocar un envío a un sistema externo. El cooldown de 24 h evita el abuso, pero cualquier recarga de la pantalla puede disparar un aviso y, al revés, un aviso ya enviado por esa vía suprime el que debería haber mandado una tarea programada. *Fix:* se resuelve con B3 — el monitor periódico alerta, y el handler solo lee.
 
 **B6. La lógica de disponibilidad asume exactamente dos componentes por aplicación.**

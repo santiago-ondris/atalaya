@@ -36,6 +36,38 @@ func NewBudgetMonitor(store Store, sender TelegramSender, monthlyBudgetUSD float
 	}
 }
 
+// Summary devuelve el resumen de costos sin efectos secundarios. Es lo que usa
+// la API: leer el Centro de Costos nunca debe disparar un aviso por Telegram.
+func (bm *BudgetMonitor) Summary(ctx context.Context) (domain.CostSummary, error) {
+	return bm.store.GetCostSummary(ctx, bm.monthlyBudgetUSD)
+}
+
+// Run evalúa el presupuesto al arrancar y luego en cada intervalo, de modo que
+// el aviso del 80% llegue aunque nadie abra el Centro de Costos.
+func (bm *BudgetMonitor) Run(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = 15 * time.Minute
+	}
+	check := func() {
+		if _, err := bm.CheckBudget(ctx); err != nil && ctx.Err() == nil {
+			bm.logger.Error("failed to check LLM budget", "error", err)
+		}
+	}
+	check()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			check()
+		}
+	}
+}
+
+// CheckBudget compara el gasto del mes contra el presupuesto y avisa por
+// Telegram al superar el 80% (con un cooldown de 24 h).
 func (bm *BudgetMonitor) CheckBudget(ctx context.Context) (domain.CostSummary, error) {
 	summary, err := bm.store.GetCostSummary(ctx, bm.monthlyBudgetUSD)
 	if err != nil {
@@ -62,7 +94,7 @@ func (bm *BudgetMonitor) maybeAlert(ctx context.Context, summary domain.CostSumm
 
 	msg := fmt.Sprintf("⚠️ <b>Alerta de Presupuesto LLM — Atalaya</b>\n\n"+
 		"Gasto mensual: <b>$%.4f USD</b> / $%.2f USD (%.1f%% utilizado)\n"+
-		"Tokens totales: %d\nSolitidudes: %d\n\n"+
+		"Tokens totales: %d\nSolicitudes: %d\n\n"+
 		"<i>Sugerencia: Revisar el desglose de consumo por aplicación en Command Center.</i>",
 		summary.MonthlyCostUSD, summary.MonthlyBudgetUSD, summary.BudgetUsedPercent,
 		summary.TotalTokens, summary.TotalRequests)

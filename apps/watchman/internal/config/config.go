@@ -215,7 +215,9 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	cfg.EventRetentionDays, err = positiveInt("EVENT_RETENTION_DAYS", 90)
+	// 0 desactiva la purga. Queda desactivada por defecto hasta definir qué se
+	// conserva de los eventos viejos (ver ROADMAP.md §3.6).
+	cfg.EventRetentionDays, err = nonNegativeInt("EVENT_RETENTION_DAYS", 0)
 	if err != nil {
 		return Config{}, err
 	}
@@ -343,6 +345,15 @@ func validatePolicy(policy domain.AlertPolicy) error {
 		}
 	}
 	return nil
+}
+
+func nonNegativeInt(key string, fallback int) (int, error) {
+	raw := envOrDefault(key, strconv.Itoa(fallback))
+	value, err := strconv.Atoi(raw)
+	if err != nil || value < 0 {
+		return 0, fmt.Errorf("%s must be zero or a positive integer", key)
+	}
+	return value, nil
 }
 
 func positiveInt(key string, fallback int) (int, error) {

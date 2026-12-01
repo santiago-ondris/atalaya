@@ -53,8 +53,8 @@ type Server struct {
 	cookieSecure     bool
 	deployToken      string
 	railwayToken     string
-	budgetMonitor    interface {
-		CheckBudget(context.Context) (domain.CostSummary, error)
+	costs            interface {
+		Summary(context.Context) (domain.CostSummary, error)
 	}
 	healthProvider interface {
 		Health(context.Context) (meta.Health, error)
@@ -125,24 +125,20 @@ func (s *Server) systemHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, health)
 }
 
-func (s *Server) ConfigureBudgetMonitor(bm interface {
-	CheckBudget(context.Context) (domain.CostSummary, error)
+// ConfigureCosts registra la fuente del resumen de costos. El endpoint solo lee:
+// la evaluación del presupuesto y sus avisos corren en segundo plano.
+func (s *Server) ConfigureCosts(costs interface {
+	Summary(context.Context) (domain.CostSummary, error)
 }) {
-	s.budgetMonitor = bm
+	s.costs = costs
 }
 
 func (s *Server) systemCosts(w http.ResponseWriter, r *http.Request) {
-	if s.budgetMonitor != nil {
-		summary, err := s.budgetMonitor.CheckBudget(r.Context())
-		if err != nil {
-			s.logger.Error("failed to check budget and costs", "error", err)
-			writeJSON(w, 500, map[string]string{"error": "failed to load cost summary"})
-			return
-		}
-		writeJSON(w, 200, summary)
+	if s.costs == nil {
+		writeJSON(w, 503, map[string]string{"error": "cost summary not configured"})
 		return
 	}
-	summary, err := s.database.GetCostSummary(r.Context(), 5.0)
+	summary, err := s.costs.Summary(r.Context())
 	if err != nil {
 		s.logger.Error("failed to load cost summary", "error", err)
 		writeJSON(w, 500, map[string]string{"error": "failed to load cost summary"})
